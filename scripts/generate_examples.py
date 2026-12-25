@@ -1,4 +1,4 @@
-"""Generate 3 authentic EasyEDA Pro .eprj3 benchmark projects for JLC-BOM-Pilot.
+"""Generate 4 authentic EasyEDA Pro .eprj3 benchmark projects for JLC-BOM-Pilot.
 
 Every generated .esch2 strictly conforms to EasyEDA Pro V3 wire schema
 (`DOCHEAD` / `TMSheet` / `TWire` / `TSchLine` / `TMSchComponent` / `TSchAttr`)

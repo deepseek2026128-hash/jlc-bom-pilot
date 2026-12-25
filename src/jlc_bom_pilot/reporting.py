@@ -57,11 +57,12 @@ def export_jlc_smt_bom_csv(
     for c in components:
         if not c.add_into_bom:
             continue
-        key = (
-            (c.lcsc_part or "").strip().upper(),
-            normalize_package(c.package or c.footprint_name),
-            (c.value or c.name or "").strip(),
-        )
+        lcsc = (c.lcsc_part or "").strip().upper()
+        fp = normalize_package(c.package or c.footprint_name)
+        comment = (c.value or c.name or "").strip()
+        # Same LCSC part + footprint MUST consolidate into one JLCPCB SMT BOM line
+        # regardless of spelling differences ('10k' vs '10kΩ')
+        key = (lcsc, fp, "" if lcsc else comment)
         grouped[key].append(c)
 
     out = Path(output_path)
@@ -130,6 +131,12 @@ def render_html_dashboard(
     for r in curve_rows:
         bw = max(4.0, r["before_total_cny"] / max_cost * 100.0)
         aw = max(4.0, r["after_total_cny"] / max_cost * 100.0)
+        if r["saved_cny"] >= 0:
+            save_cls = "vol-save"
+            save_txt = f"省 ¥{r['saved_cny']:.2f} ({r['saved_pct']:.1f}%)"
+        else:
+            save_cls = "vol-save neg"
+            save_txt = f"增 ¥{abs(r['saved_cny']):.2f} (+{abs(r['saved_pct']):.1f}%)"
         curve_html_parts.append(
             f"""
             <div class="vol-row">
@@ -138,7 +145,7 @@ def render_html_dashboard(
                 <div class="bar-track"><div class="bar before" style="width:{bw:.1f}%">优化前 ¥{r['before_total_cny']:.2f}</div></div>
                 <div class="bar-track"><div class="bar after" style="width:{aw:.1f}%">优化后 ¥{r['after_total_cny']:.2f}</div></div>
               </div>
-              <div class="vol-save">省 ¥{r['saved_cny']:.2f} ({r['saved_pct']:.1f}%)</div>
+              <div class="{save_cls}">{save_txt}</div>
             </div>
             """
         )
@@ -243,6 +250,7 @@ def render_html_dashboard(
   .bar.before {{ background:linear-gradient(90deg,#64748b,#475569); }}
   .bar.after {{ background:linear-gradient(90deg,#0284c7,#22c55e); }}
   .vol-save {{ text-align:right; font-weight:600; color:var(--green); font-size:13px; }}
+  .vol-save.neg {{ color:var(--amber); }}
   .guard-item {{ border-left:3px solid var(--red); background:#1f1215; padding:10px 12px; border-radius:6px; margin-bottom:8px; }}
   .guard-reason {{ font-size:12px; color:#fca5a5; margin-top:4px; }}
   .toolbar {{ display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; align-items:center; }}

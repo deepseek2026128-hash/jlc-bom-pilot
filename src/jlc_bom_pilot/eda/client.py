@@ -414,10 +414,20 @@ return {
         timeout_ms: int = 45000,
     ) -> dict[str, Any]:
         """Execute JS source inside an open session via `--code-file` (avoids Windows 32KB cmd limit)."""
+        args_json = json.dumps(args_obj, ensure_ascii=False) if args_obj is not None else None
+        inline_args = args_json is not None and len(args_json) > 8000
+        script_body = js_code
+        if inline_args and args_json is not None:
+            # Inline large args payload inside temp JS file to stay well below Windows 32KB CreateProcess limit
+            script_body = (
+                f"const __INLINE_CLI_ARGS__ = {args_json};\n"
+                + js_code.replace("__CLI__.args", "__INLINE_CLI_ARGS__")
+            )
+
         with tempfile.NamedTemporaryFile(
             mode="w", suffix=".js", encoding="utf-8", delete=False
         ) as tf:
-            tf.write(js_code)
+            tf.write(script_body)
             code_file = tf.name
 
         try:
@@ -430,8 +440,8 @@ return {
                 "--timeout",
                 str(timeout_ms),
             ]
-            if args_obj is not None:
-                cli_args.extend(["--args", json.dumps(args_obj, ensure_ascii=False)])
+            if args_json is not None and not inline_args:
+                cli_args.extend(["--args", args_json])
             return self._run_cli(cli_args, timeout_sec=max(20, timeout_ms // 1000 + 10))
         finally:
             try:

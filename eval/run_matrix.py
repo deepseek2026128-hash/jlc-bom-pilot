@@ -96,6 +96,7 @@ def run_matrix(
     cfg = json.loads(config_path.read_text(encoding="utf-8"))
     board_qty = int(cfg.get("board_qty", 5))
     use_live = bool(cfg.get("use_live_eda", False))
+    use_live_pricing = bool(cfg.get("use_live_pricing", False))
     verify_with_eda = bool(cfg.get("verify_with_eda", True))
     cases = [str(c) for c in cfg.get("cases", [])]
     targets = [t for t in cfg.get("targets", []) if t.get("enabled", True)]
@@ -153,6 +154,7 @@ def run_matrix(
                         api_key=custom_key,
                         base_url=custom_base,
                         use_live_eda=use_live,
+                        use_live_pricing=use_live_pricing,
                     )
                     res = agent.optimize(
                         work_dir,

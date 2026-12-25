@@ -168,7 +168,7 @@ def extract_json_object(text: str) -> dict[str, Any]:
     raw = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
 
     # Prefer the LAST fenced JSON block (final answer after reasoning)
-    fences = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", raw, flags=re.DOTALL)
+    fences = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", raw, flags=re.DOTALL | re.IGNORECASE)
     for block in reversed(fences):
         try:
             obj = json.loads(block)

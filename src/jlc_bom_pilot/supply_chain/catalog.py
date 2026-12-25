@@ -88,12 +88,35 @@ _NON_MLCC_CAP_HINTS = (
     "法拉",
     "安规",
     "薄膜电容",
+    "纹波电流",
+    "等效串联电阻",
     "electrolytic",
     "tantalum",
     "supercapacitor",
     "polymer",
     "film capacitor",
     "safety capacitor",
+)
+
+_BJT_HINTS = (
+    "晶体管类型",
+    "三极管",
+    "集电极",
+    "集射极",
+    "bjt",
+    "npn",
+    "pnp",
+    "s8050",
+    "s8550",
+    "ss8050",
+    "ss8550",
+    "mmbt3904",
+    "mmbt3906",
+    "2n2222",
+    "2n3904",
+    "2n3906",
+    "bc847",
+    "bc857",
 )
 
 _SPECIAL_NON_PASSIVE_HINTS = (
@@ -137,15 +160,17 @@ def _infer_category_from_attrs(attrs: dict[str, Any], desc: str, tags: list[str]
         return "ldo"
     if des.startswith("LED") or "发光二极管" in dl or ("led" in dl and "diode" not in dl and "led driver" not in dl):
         return "led"
-    if des.startswith("R") or "chip resistor" in dl or "厚膜电阻" in dl or "贴片电阻" in dl or "电阻" in dl:
-        if any(k in dl for k in _NON_STANDARD_RESISTOR_HINTS):
-            return "other"
-        return "resistor"
-    if des.startswith("C") or "mlcc" in dl or "ceramic capacitor" in dl or "贴片电容" in dl or "容值" in dl:
+    if des.startswith("C") or "mlcc" in dl or "ceramic capacitor" in dl or "贴片电容" in dl or "容值" in dl or "电容" in dl:
         if any(k in dl for k in _NON_MLCC_CAP_HINTS):
             return "other"
         return "capacitor"
+    if des.startswith("R") or "chip resistor" in dl or "厚膜电阻" in dl or "贴片电阻" in dl or "阻值" in dl or "电阻" in dl:
+        if any(k in dl for k in _NON_STANDARD_RESISTOR_HINTS):
+            return "other"
+        return "resistor"
     if des.startswith("Q") or "mosfet" in dl or "场效应" in dl or any(k in mpn for k in ("ao34", "si23", "2n7002", "bss138", "irlz")):
+        if any(k in dl for k in _BJT_HINTS) or any(k in mpn for k in _BJT_HINTS):
+            return "other"
         return "mosfet"
     if des.startswith("D") or "schottky" in dl or "switching diode" in dl or "二极管" in dl or any(k in mpn for k in ("ss14", "ss34", "1n4148", "b5819", "us1m", "es1j")):
         return "diode"
@@ -183,12 +208,12 @@ def _quote_to_catalog_part(quote: LivePriceQuote) -> CatalogPart:
         cat = "ldo"
     elif "light emitting diode" in cat_hay or "leds" in cat_hay or "发光二极管" in cat_hay:
         cat = "led"
+    elif "capacitor" in cat_hay or "mlcc" in cat_hay or "电容" in cat_hay or "容值" in cat_hay:
+        cat = "other" if any(k in cat_hay for k in _NON_MLCC_CAP_HINTS) else "capacitor"
     elif "resistor" in cat_hay or "电阻" in cat_hay:
         cat = "other" if any(k in cat_hay for k in _NON_STANDARD_RESISTOR_HINTS) else "resistor"
-    elif "capacitor" in cat_hay or "mlcc" in cat_hay or "电容" in cat_hay:
-        cat = "other" if any(k in cat_hay for k in _NON_MLCC_CAP_HINTS) else "capacitor"
     elif "mosfet" in cat_hay or "场效应" in cat_hay:
-        cat = "mosfet"
+        cat = "other" if any(k in cat_hay for k in _BJT_HINTS) else "mosfet"
     elif "diode" in cat_hay or "schottky" in cat_hay or "rectifier" in cat_hay or "二极管" in cat_hay:
         cat = "diode"
 

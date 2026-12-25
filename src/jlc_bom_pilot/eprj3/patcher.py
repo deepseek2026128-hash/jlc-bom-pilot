@@ -73,16 +73,21 @@ def rollback_backup(project_dir: str | Path, backup_dir: str | Path) -> list[str
     return restored
 
 
-def _build_updated_attrs(target: CatalogPart) -> dict[str, str]:
+def _build_updated_attrs(target: CatalogPart, existing_attr_keys: set[str] | None = None) -> dict[str, str]:
     updates: dict[str, str] = {
         "Supplier": "LCSC",
         "Supplier Part": target.lcsc_part,
-        "Manufacturer": target.manufacturer,
         "Manufacturer Part": target.manufacturer_part or target.display_title,
         "JLCPCB Part Class": target.jlc_part_class,
         "LCSC Part Name": target.raw_attributes.get("LCSC Part Name") or target.display_title,
         "Supplier Footprint": target.package or target.footprint_name,
     }
+    # Always overwrite Manufacturer (using '-' when unknown) so a replaced part never
+    # inherits a stale brand name from the original DEVICE META.
+    if target.manufacturer:
+        updates["Manufacturer"] = target.manufacturer
+    elif existing_attr_keys and "Manufacturer" in existing_attr_keys:
+        updates["Manufacturer"] = "-"
     if target.description:
         updates["Description"] = target.description
     if target.datasheet:
@@ -92,7 +97,9 @@ def _build_updated_attrs(target: CatalogPart) -> dict[str, str]:
     if target.tolerance:
         updates["Tolerance"] = target.tolerance
     if target.voltage_rating:
-        if target.category == "capacitor":
+        if target.category in {"capacitor", "diode", "mosfet"} or (
+            existing_attr_keys and "Voltage Rating" in existing_attr_keys
+        ):
             updates["Voltage Rating"] = target.voltage_rating
         else:
             updates["Voltage-Supply(Max)"] = target.voltage_rating
@@ -108,7 +115,7 @@ def _build_updated_attrs(target: CatalogPart) -> dict[str, str]:
         updates["Voltage Dropout"] = target.dropout_voltage
     if target.input_voltage_max:
         updates["Voltage - Supply"] = target.input_voltage_max
-    return {k: str(v) for k, v in updates.items() if v is not None and str(v) != ""}
+    return {k: str(v) for k, v in updates.items() if v is not None and (str(v) != "" or k == "Manufacturer")}
 
 
 def _default_attr_payload(parent_id: str, key: str, value: str, x: float, y: float) -> dict[str, Any]:
@@ -138,14 +145,14 @@ def apply_proposals_to_eprj3(
     project_dir: str | Path,
     proposals: list[ReplacementProposal],
     parsed: ParsedProject | None = None,
-) -> tuple[Path, list[str]]:
+) -> tuple[Path | None, list[str]]:
     """Apply approved safe replacement proposals incrementally to `.esch2` / `.epru` files.
 
-    Returns `(backup_dir, modified_files)`.
+    Returns `(backup_dir, modified_files)`. Avoids creating redundant backup snapshots when
+    no actionable replacements exist.
     """
     root = resolve_project_dir(project_dir)
     project = parsed or parse_eprj3_project(root)
-    backup_dir = create_backup(root)
 
     actionable = [
         p
@@ -153,7 +160,9 @@ def apply_proposals_to_eprj3(
         if p.action in {"replace", "consolidate"} and p.target_part is not None and p.safety.passed
     ]
     if not actionable:
-        return backup_dir, []
+        return None, []
+
+    backup_dir = create_backup(root)
 
     # Map (doc_uuid, primitive_id) -> component & proposal so multi-sheet schematics never collide
     comp_by_key: dict[tuple[str, str], Any] = {(c.doc_uuid, c.primitive_id): c for c in project.components}
@@ -199,7 +208,7 @@ def apply_proposals_to_eprj3(
                         continue
 
                     target = prop.target_part
-                    updates = _build_updated_attrs(target)
+                    updates = _build_updated_attrs(target, existing_attr_keys=set(comp_obj.raw_attrs.keys()))
 
                     # Append updated ATTR lines preserving style if ATTR already existed
                     for k, new_val in updates.items():

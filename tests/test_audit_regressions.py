@@ -158,6 +158,123 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertIsNone(infer_voltage_from_net_name("REV2"))
         self.assertIsNone(infer_voltage_from_net_name("SPI_MOSI"))
 
+    def test_forensic_audit_pass3_bug_regressions(self) -> None:
+        import csv
+        from jlc_bom_pilot.eprj3.parser import classify_component
+        from jlc_bom_pilot.eprj3.patcher import apply_proposals_to_eprj3
+        from jlc_bom_pilot.mcp.server import handle_tool_call
+        from jlc_bom_pilot.reporting import export_jlc_smt_bom_csv, render_html_dashboard
+        from jlc_bom_pilot.supply_chain.catalog import PartCatalog
+        from jlc_bom_pilot.supply_chain.electrical_rules import (
+            parse_capacitance_farads,
+            parse_labeled_current_a,
+            parse_voltage_v,
+        )
+
+        # Bug A: Builtin catalog has zero misclassified electrolytic caps or NPN BJTs; BJT Q? != mosfet
+        cat = PartCatalog(use_live=False)
+        for code in ("C46867109", "C48970727", "C5263900", "C8512"):
+            self.assertEqual(cat.get(code).category, "other", f"{code} should be 'other'")
+        self.assertEqual(
+            classify_component("Q1", "S8050", "晶体管类型:NPN;集电极电流(Ic):600mA;", {}),
+            "other",
+        )
+
+        # Bug B & D: parse_voltage_v supports 1kV and skips Vf when 直流反向耐压 is labeled
+        self.assertEqual(parse_voltage_v("1kV"), 1000.0)
+        us1m_desc = "二极管配置:1个独立式;正向压降(Vf):1.65V@1A;直流反向耐压(Vr):1kV;整流电流:1A;"
+        self.assertEqual(
+            parse_labeled_voltage_v(us1m_desc, ("直流反向耐压", "反向耐压", "Voltage")),
+            1000.0,
+        )
+        self.assertEqual(
+            parse_labeled_current_a(us1m_desc, ("平均整流电流", "整流电流", "Current")),
+            1.0,
+        )
+
+        # Bug C: Red LED must NEVER be swapped to White Basic LED; word boundaries avoid 'soldered' -> 'red'
+        red_led = BomComponent(
+            primitive_id="led1", unique_id="gge1", designator="LED1", sheet_path="s.esch2", doc_uuid="d1",
+            name="LED_RED", value="RED", package="0603", footprint_name="LED0603", lcsc_part="C2286",
+            manufacturer="Hubei", manufacturer_part="KT-0603R", jlc_part_class="Extended Part",
+            description="发光颜色:红色; 0603 LED", component_category="led",
+        )
+        white_led = CatalogPart(
+            lcsc_part="C2290", title="LED_W", display_title="LED_W", package="0603",
+            jlc_part_class="Basic Part", description="发光颜色:白色; soldered 0603 LED",
+            category="led", stock=100000,
+        )
+        chk_led = check_electrical_compatibility(red_led, white_led)
+        self.assertFalse(chk_led.passed)
+        self.assertTrue(any("LED color" in f for f in chk_led.hard_failures))
+
+        # Bug E: Shorthand capacitance '100n' / '0.1u' / '22p' & milli-ohm '100mR'
+        self.assertAlmostEqual(parse_capacitance_farads("100n") or 0.0, 1e-7, places=12)
+        self.assertAlmostEqual(parse_capacitance_farads("0.1u") or 0.0, 1e-7, places=12)
+        self.assertAlmostEqual(parse_capacitance_farads("22p") or 0.0, 2.2e-11, places=14)
+        self.assertIsNone(parse_capacitance_farads("5mm"))
+        self.assertAlmostEqual(parse_resistance_ohms("100mR") or 0.0, 0.1, places=6)
+
+        # Bug F: MCP jlc_bom_optimize honors project `.jlc-bom-pilot.json` locks
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td) / "case1"
+            shutil.copytree(CASE1, work_dir)
+            (work_dir / ".jlc-bom-pilot.json").write_text(
+                json.dumps({"locked_designators": ["R1"]}), encoding="utf-8"
+            )
+            mcp_res = handle_tool_call("jlc_bom_optimize", {"project_dir": str(work_dir), "apply": False})
+            r1_prop = next(p for p in mcp_res["proposals"] if p["designator"] == "R1")
+            self.assertEqual(r1_prop["action"], "keep")
+            self.assertIn("LOCKED_BY_POLICY", r1_prop["safety"]["checked_rules"])
+
+            # Bug G: No-op patch does NOT create redundant backup directory
+            bdir, mods = apply_proposals_to_eprj3(work_dir, [])
+            self.assertIsNone(bdir)
+            self.assertEqual(mods, [])
+            self.assertFalse((work_dir / ".jlc_bom_pilot_backup").exists())
+
+        # Bug I: CSV groups identical LCSC part despite '10k' vs '10kΩ' value spelling,
+        # and HTML dashboard formats negative mass-production savings as '增 ¥...'
+        c_a = BomComponent(
+            primitive_id="p1", unique_id="g1", designator="R1", sheet_path="s", doc_uuid="d1",
+            name="10k", value="10k", package="0402", footprint_name="0402", lcsc_part="C25744",
+            manufacturer="U", manufacturer_part="M", jlc_part_class="Basic Part", component_category="resistor",
+        )
+        c_b = BomComponent(
+            primitive_id="p2", unique_id="g2", designator="R2", sheet_path="s", doc_uuid="d1",
+            name="10kΩ", value="10kΩ", package="0402", footprint_name="0402", lcsc_part="C25744",
+            manufacturer="U", manufacturer_part="M", jlc_part_class="Basic Part", component_category="resistor",
+        )
+        with tempfile.TemporaryDirectory() as td:
+            csv_path = Path(td) / "bom.csv"
+            info = export_jlc_smt_bom_csv([c_a, c_b], csv_path)
+            self.assertEqual(info["bom_groups"], 1)
+            with csv_path.open("r", encoding="utf-8-sig") as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["Quantity"], "2")
+
+        agent = BomOptimizationAgent(provider="deterministic", use_live_eda=False)
+        dry = agent.optimize(CASE1, board_qty=5, apply=False)
+        html_out = render_html_dashboard(
+            dry,
+            volume_curve=[
+                {
+                    "board_qty": 500,
+                    "before_total_cny": 1000.0,
+                    "after_total_cny": 1162.08,
+                    "saved_cny": -162.08,
+                    "saved_pct": -16.2,
+                }
+            ],
+        )
+        self.assertIn("增 ¥162.08 (+16.2%)", html_out)
+        self.assertNotIn("省 ¥-162.08", html_out)
+
+        # Bug J: Uppercase ```JSON fence extraction
+        obj = extract_json_object('```JSON\n{"decisions": []}\n```')
+        self.assertEqual(obj, {"decisions": []})
+
 
 if __name__ == "__main__":
     unittest.main()

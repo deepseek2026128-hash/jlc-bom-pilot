@@ -55,12 +55,35 @@ _NON_MLCC_CAP_HINTS = (
     "法拉",
     "安规",
     "薄膜电容",
+    "纹波电流",
+    "等效串联电阻",
     "electrolytic",
     "tantalum",
     "supercapacitor",
     "polymer",
     "film capacitor",
     "safety capacitor",
+)
+
+_BJT_HINTS = (
+    "晶体管类型",
+    "三极管",
+    "集电极",
+    "集射极",
+    "bjt",
+    "npn",
+    "pnp",
+    "s8050",
+    "s8550",
+    "ss8050",
+    "ss8550",
+    "mmbt3904",
+    "mmbt3906",
+    "2n2222",
+    "2n3904",
+    "2n3906",
+    "bc847",
+    "bc857",
 )
 
 _SPECIAL_NON_PASSIVE_HINTS = (
@@ -307,6 +330,8 @@ def classify_component(
         return "diode"
 
     if des.startswith("Q") or "mosfet" in hay or "场效应" in hay:
+        if any(k in hay for k in _BJT_HINTS):
+            return "other"
         return "mosfet"
 
     if des.startswith("L") or des.startswith("FB"):
@@ -384,7 +409,12 @@ def parse_eprj3_project(project_dir: str | Path) -> ParsedProject:
         raise FileNotFoundError(f"Project directory not found: {root}")
 
     project_name = root.name
-    eprj_files = list(root.glob("*.eprj3"))
+    eprj_files = sorted(
+        p for p in root.rglob("*.eprj3") if p.is_file() and ".jlc_bom_pilot_backup" not in p.parts
+    )
+    proj2_files = sorted(
+        p for p in root.rglob("project2.json") if p.is_file() and ".jlc_bom_pilot_backup" not in p.parts
+    )
     if eprj_files:
         try:
             meta = json.loads(eprj_files[0].read_text(encoding="utf-8"))
@@ -394,9 +424,9 @@ def parse_eprj3_project(project_dir: str | Path) -> ParsedProject:
                     project_name = str(title)
         except (json.JSONDecodeError, OSError):
             pass
-    elif (root / "project2.json").exists():
+    elif proj2_files:
         try:
-            meta2 = json.loads((root / "project2.json").read_text(encoding="utf-8"))
+            meta2 = json.loads(proj2_files[0].read_text(encoding="utf-8"))
             if isinstance(meta2, dict) and meta2.get("title"):
                 project_name = str(meta2["title"])
         except (json.JSONDecodeError, OSError):

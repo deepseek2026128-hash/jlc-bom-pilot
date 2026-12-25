@@ -62,3 +62,9 @@
   - 一次性攻克真实 `.epro2` 的 `*.epru` + `project2.json` 布局、`|||` / `||` 空删除记录、`DELETE_DOC` 整页删除、`ATTR value: null` 继承、`DeviceName: null` 崩溃、末行缺失 `|`、无标签导线 + `Global Net Name` 电源符号并查集轨压传播，以及老版本存量错误的 `lceda-pro format validate` 差分基线校验；
   - 逐条人工核查真实替换清单并加固安全门禁：`R08` 强制验证已知 LDO 引脚族（成功拦截精密电压基准 `C36658` 误替 `XC6206`），`R09` 增补二极管子类型（Zener/TVS/Schottky）与 MOSFET N/P 沟道硬拦截，`classify_component` 隔离电位器/热敏/电解/开关/连接器，并修复 `_simulate_post_components` 多图页复合键碰撞与 `live-optimize` 策略锁遗漏。
 - **验证**：新增 `tests/test_real_epro2_and_pricing.py`（10 项专项测试），全量 **44/44 项自动化测试** 100% 通过；4 个真实外部工程均以 **新增 0 Error** 通过官方 `lceda-pro format validate` 与重打包回读验证（详见 [`docs/real-world-case-study.md`](real-world-case-study.md)）。
+
+## 2026-12-26 · Phase 7 — 全仓库流程复盘与第 3 轮深度 Bug 审计（10 项隐蔽缺陷清零）
+- **内置目录与分类器排雷**：修正 `builtin_catalog.json` 中 3 颗误标为电阻/贴片电容的铝电解电容（`C46867109`/`C48970727`/`C5263900`，因 `"等效串联电阻(ESR)"` 含 `"电阻"` 触发误判）与 1 颗误标为 MOSFET 的 NPN 三极管（`C8512`），同步加固 `parser.py` / `catalog.py` 电解电容与 BJT 三极管隔离规则。
+- **物理单位与半导体门禁补漏**：`parse_voltage_v` / `parse_labeled_voltage_v` 补齐 `kV` 支持与 `"直流反向耐压"` 标签（防止 `1kV` 整流二极管回退错读 `Vf=1.65V`）；`parse_labeled_current_a` 补齐 `"整流电流"`；`parse_capacitance_farads` 支持原理图常见简写 `100n`/`0.1u`/`22p` 与 `100mR`；`R09` 新增 **LED 发光颜色/波长硬校验**（带词边界防止 `"soldered"` 误命中 `"red"`）并给 `m7`/`n-ch`/`p-ch` 补齐词边界。
+- **工程流与跨平台鲁棒性**：`patcher.py` 在 0 改动时跳过无效快照并清理旧厂商残留；`reporting.py` 修复量产负节省显示（`增 ¥...`）与同 C 编号跨写法 CSV 分行合并；`mcp/server.py` 补齐 `.jlc-bom-pilot.json` 策略加载；`eda/client.py` 为超长 `--args` 内联防 Windows 32KB 命令行溢出；`cli.py` 增加 `demo` 跨目录回退与损坏 `.epro2`/缺失路径友好报错。
+- **验证**：新增 `test_forensic_audit_pass3_bug_regressions`，全量 **45/45 项自动化测试** 通过，`builtin_catalog.json` 63 颗器件元数据一致性审计 0 异常。

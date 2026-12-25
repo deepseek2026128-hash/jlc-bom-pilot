@@ -17,6 +17,7 @@ from jlc_bom_pilot.eprj3.archive import open_project_workspace, pack_epro2, reso
 from jlc_bom_pilot.eprj3.parser import parse_eprj3_project
 from jlc_bom_pilot.eprj3.patcher import rollback_backup
 from jlc_bom_pilot.eprj3.validator import verify_project_after_patch
+from jlc_bom_pilot.models import OptimizationPolicy
 from jlc_bom_pilot.reporting import export_jlc_smt_bom_csv
 from jlc_bom_pilot.supply_chain.catalog import PartCatalog
 
@@ -60,17 +61,21 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "live_pricing": {"type": "boolean", "default": False},
                 "apply": {"type": "boolean", "default": False},
                 "output_epro2": {"type": "string"},
+                "locked_designators": {"type": "array", "items": {"type": "string"}},
+                "min_stock": {"type": "integer"},
+                "rail_derating_factor": {"type": "number"},
             },
             "required": ["project_dir"],
         },
     },
     {
         "name": "jlc_bom_verify",
-        "description": "Validate .eprj3 V3 log structure, LF line endings, parent references, and official lceda-pro format validate.",
+        "description": "Validate .eprj3 / .epro2 V3 log structure, LF line endings, parent references, and official lceda-pro format validate.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project_dir": {"type": "string", "description": "Path to .eprj3 project directory"}
+                "project_dir": {"type": "string", "description": "Path to .eprj3 directory, .eprj3 file, or .epro2 archive"},
+                "no_eda_verify": {"type": "boolean", "default": False},
             },
             "required": ["project_dir"],
         },
@@ -136,15 +141,24 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             return agent.audit(work_dir, board_qty=int(arguments.get("board_qty", 5)))
 
     if name == "jlc_bom_optimize":
-        agent = BomOptimizationAgent(
-            provider=str(arguments.get("provider", "deterministic")),
-            model=arguments.get("model"),
-            use_live_eda=bool(arguments.get("live_eda", False)),
-            use_live_pricing=bool(arguments.get("live_pricing", False)),
-        )
         with open_project_workspace(
             arguments["project_dir"], repack_output=arguments.get("output_epro2")
         ) as (work_dir, is_epro2, out_epro2):
+            policy = OptimizationPolicy.load_from_project(work_dir)
+            if arguments.get("locked_designators"):
+                extra_locks = [str(x).strip() for x in arguments["locked_designators"] if str(x).strip()]
+                policy.locked_designators = sorted(set(policy.locked_designators + extra_locks))
+            if arguments.get("min_stock") is not None:
+                policy.min_stock = int(arguments["min_stock"])
+            if arguments.get("rail_derating_factor") is not None:
+                policy.rail_derating_factor = float(arguments["rail_derating_factor"])
+            agent = BomOptimizationAgent(
+                provider=str(arguments.get("provider", "deterministic")),
+                model=arguments.get("model"),
+                use_live_eda=bool(arguments.get("live_eda", False)),
+                use_live_pricing=bool(arguments.get("live_pricing", False)),
+                policy=policy,
+            )
             res = agent.optimize(
                 work_dir,
                 board_qty=int(arguments.get("board_qty", 5)),
@@ -163,7 +177,7 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         with open_project_workspace(arguments["project_dir"]) as (work_dir, _is_epro2, _out_epro2):
             rep = verify_project_after_patch(
                 work_dir,
-                eda_client=EasyEdaCliClient(),
+                eda_client=None if bool(arguments.get("no_eda_verify", False)) else EasyEdaCliClient(),
             )
         return rep.to_dict()
 

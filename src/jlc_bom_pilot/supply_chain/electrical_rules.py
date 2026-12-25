@@ -105,7 +105,11 @@ def parse_resistance_ohms(text: str) -> float | None:
         mult = {"R": 1.0, "K": 1e3, "M": 1e6}[m_infix.group(2).upper()]
         return num * mult
 
-    # 3. Explicit ohm symbol: '10kΩ', '22Ω', '100ohm'
+    # 3. Explicit ohm symbol or milli-ohm shorthand: '10kΩ', '22Ω', '100ohm', '100mR'
+    m_mr = re.search(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*m[Rr](?![A-Za-z0-9%])", raw)
+    if m_mr:
+        return float(m_mr.group(1)) * 1e-3
+
     m_ohm = re.search(r"(\d+(?:\.\d+)?)\s*([mMkKgG])?\s*(?:Ω|ohm)", raw, re.IGNORECASE)
     if m_ohm:
         return _scale_ohms(float(m_ohm.group(1)), m_ohm.group(2) or "")
@@ -135,57 +139,72 @@ def _scale_ohms(val: float, unit: str) -> float:
 
 
 def parse_labeled_voltage_v(text: str, labels: tuple[str, ...]) -> float | None:
-    """Extract voltage from a specific labeled clause (e.g. '输出电压:3.3V;') before falling back."""
+    """Extract voltage from a specific labeled clause (e.g. '输出电压:3.3V;', '直流反向耐压(Vr):1kV;') before falling back."""
     if not text:
         return None
     for lbl in labels:
-        m = re.search(rf"{lbl}[^:：;]*[:：]\s*(\d+(?:\.\d+)?)\s*(m)?V", text, re.IGNORECASE)
+        m = re.search(rf"{lbl}[^:：;]*[:：]\s*(\d+(?:\.\d+)?)\s*([kKmM])?V", text, re.IGNORECASE)
         if m:
             val = float(m.group(1))
-            return val * 1e-3 if m.group(2) else val
+            pref = m.group(2) or ""
+            if pref in ("k", "K"):
+                return val * 1e3
+            if pref == "m":
+                return val * 1e-3
+            return val
     return parse_voltage_v(text)
 
 
 def parse_labeled_current_a(text: str, labels: tuple[str, ...]) -> float | None:
-    """Extract current from a specific labeled clause (e.g. '平均整流电流(Io):3A;') before falling back."""
+    """Extract current from a specific labeled clause (e.g. '平均整流电流(Io):3A;', '整流电流:1A;') before falling back."""
     if not text:
         return None
     for lbl in labels:
-        m = re.search(rf"{lbl}[^:：;]*[:：]\s*(\d+(?:\.\d+)?)\s*(m|u|µ)?A", text, re.IGNORECASE)
+        m = re.search(rf"{lbl}[^:：;]*[:：]\s*(\d+(?:\.\d+)?)\s*(m|u|µ|μ)?A", text, re.IGNORECASE)
         if m:
             val = float(m.group(1))
             pref = (m.group(2) or "").lower()
             if pref == "m":
                 return val * 1e-3
-            if pref in ("u", "µ"):
+            if pref in ("u", "µ", "μ"):
                 return val * 1e-6
             return val
     return parse_current_a(text)
 
 
 def parse_capacitance_farads(text: str) -> float | None:
-    """Parse capacitance strings like '100nF', '0.1uF', '10µF', '22pF', '4.7uF'."""
+    """Parse capacitance strings like '100nF', '0.1uF', '10µF', '22pF', '4.7uF', or shorthand '100n', '0.1u', '22p'."""
     if not text:
         return None
     s = text.strip().replace("µ", "u").replace("μ", "u")
     m = re.search(r"(\d+(?:\.\d+)?)\s*([pPnNuUmM])?[fF]", s)
-    if not m:
-        return None
-    val = float(m.group(1))
-    prefix = (m.group(2) or "").lower()
-    mult = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "m": 1e-3, "": 1.0}[prefix]
-    return val * mult
+    if m:
+        val = float(m.group(1))
+        prefix = (m.group(2) or "").lower()
+        mult = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "m": 1e-3, "": 1.0}[prefix]
+        return val * mult
+    # Common schematic shorthand without trailing 'F': '100n', '0.1u', '22p' (excludes 'm' to avoid '5mm')
+    m_short = re.search(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*([pPnNuU])(?![A-Za-z0-9%])", s)
+    if m_short:
+        val = float(m_short.group(1))
+        prefix = m_short.group(2).lower()
+        mult = {"p": 1e-12, "n": 1e-9, "u": 1e-6}[prefix]
+        return val * mult
+    return None
 
 
 def parse_voltage_v(text: str) -> float | None:
-    """Parse voltage rating strings like '50V', '16V', '3.3V', '6.3V', '1.3V@(1A)'."""
+    """Parse voltage rating strings like '50V', '1kV', '16V', '3.3V', '6.3V', '1.3V@(1A)'."""
     if not text:
         return None
-    m = re.search(r"(\d+(?:\.\d+)?)\s*(m)?V", text, re.IGNORECASE)
+    m = re.search(r"(\d+(?:\.\d+)?)\s*([kKmM])?V", text, re.IGNORECASE)
     if not m:
         return None
     val = float(m.group(1))
-    if m.group(2):
+    pref = m.group(2) or ""
+    if pref in ("k", "K"):
+        val *= 1e3
+    elif pref == "m":
         val *= 1e-3
     return val
 
@@ -428,7 +447,7 @@ def check_electrical_compatibility(
                     return "schottky"
                 if any(k in blob for k in ("1n4148", "bav99", "bav70", "switching", "开关二极管")):
                     return "switching"
-                if any(k in blob for k in ("rectifier", "整流", "m7", "1n4007", "us1m", "es1j", "rs1m")):
+                if any(k in blob for k in ("rectifier", "整流", "1n4007", "us1m", "es1j", "rs1m")) or re.search(r"\bm7\b", blob):
                     return "rectifier"
                 return "unknown"
 
@@ -441,8 +460,14 @@ def check_electrical_compatibility(
 
         if cat == "mosfet":
             def _mos_channel(blob: str) -> str:
-                has_n = any(k in blob for k in ("n沟道", "n-channel", "n channel", "nch", "ao3400", "2n7002", "si2302", "bss138", "irlz"))
-                has_p = any(k in blob for k in ("p沟道", "p-channel", "p channel", "pch", "ao3401", "ao3407", "si2301", "si2305", "bss84"))
+                has_n = (
+                    any(k in blob for k in ("n沟道", "n-channel", "n channel", "ao3400", "2n7002", "si2302", "bss138", "irlz"))
+                    or bool(re.search(r"\bn-?ch\b", blob))
+                )
+                has_p = (
+                    any(k in blob for k in ("p沟道", "p-channel", "p channel", "ao3401", "ao3407", "si2301", "si2305", "bss84"))
+                    or bool(re.search(r"\bp-?ch\b", blob))
+                )
                 if has_n and not has_p:
                     return "N"
                 if has_p and not has_n:
@@ -456,12 +481,47 @@ def check_electrical_compatibility(
             elif ch_orig == "unknown" or ch_cand == "unknown":
                 failures.append(f"R09: Unverified MOSFET channel polarity (orig={ch_orig}, cand={ch_cand})")
 
+        if cat == "led":
+            def _led_color(blob: str) -> str:
+                if any(k in blob for k in ("红外", "infrared", "940nm", "850nm")) or re.search(r"\bir\b", blob):
+                    return "ir"
+                if any(k in blob for k in ("紫外", "ultraviolet", "365nm", "395nm")) or re.search(r"\buv\b", blob):
+                    return "uv"
+                if any(k in blob for k in ("全彩", "ws2812", "sk6812")) or re.search(r"\brgb\b", blob):
+                    return "rgb"
+                if any(k in blob for k in ("暖白", "warm white")):
+                    return "warm_white"
+                if any(k in blob for k in ("翠绿", "emerald")):
+                    return "emerald"
+                if any(k in blob for k in ("黄绿", "yellow-green", "yellow green")):
+                    return "yellow_green"
+                if any(k in blob for k in ("红色", "红光", "颜色:红", "颜色：红")) or re.search(r"\bred\b", blob):
+                    return "red"
+                if any(k in blob for k in ("绿色", "绿光", "颜色:绿", "颜色：绿")) or re.search(r"\bgreen\b", blob):
+                    return "green"
+                if any(k in blob for k in ("蓝色", "蓝光", "颜色:蓝", "颜色：蓝")) or re.search(r"\bblue\b", blob):
+                    return "blue"
+                if any(k in blob for k in ("黄色", "黄光", "颜色:黄", "颜色：黄", "琥珀")) or re.search(r"\b(yellow|amber)\b", blob):
+                    return "yellow"
+                if any(k in blob for k in ("橙色", "橙光", "颜色:橙", "颜色：橙")) or re.search(r"\borange\b", blob):
+                    return "orange"
+                if any(k in blob for k in ("白色", "白光", "颜色:白", "颜色：白")) or re.search(r"\bwhite\b", blob):
+                    return "white"
+                return "unknown"
+
+            col_orig = _led_color(orig_blob)
+            col_cand = _led_color(cand_blob)
+            if col_orig == "unknown" or col_cand == "unknown" or col_orig != col_cand:
+                failures.append(f"R09: LED color/wavelength mismatch or unverified (orig={col_orig}, cand={col_cand})")
+
         # Voltage SOA check (V_RRM / V_DS)
         v_orig = parse_labeled_voltage_v(
-            original.voltage_rating or original.description, ("反向耐压", "漏源电压", "Voltage")
+            original.voltage_rating or original.description,
+            ("直流反向耐压", "反向耐压", "漏源电压", "Voltage"),
         )
         v_cand = parse_labeled_voltage_v(
-            candidate.voltage_rating or candidate.description, ("反向耐压", "漏源电压", "Voltage")
+            candidate.voltage_rating or candidate.description,
+            ("直流反向耐压", "反向耐压", "漏源电压", "Voltage"),
         )
         if v_orig is not None and v_cand is not None and v_cand < v_orig - 1e-6:
             failures.append(f"R09: Semiconductor reverse/drain voltage downgraded ({v_orig:g}V -> {v_cand:g}V)")
@@ -479,10 +539,12 @@ def check_electrical_compatibility(
 
         # Current SOA check (I_F / I_D) — prevents downgrading 3A SS34 to 1A SS14!
         i_orig = parse_labeled_current_a(
-            original.output_current or original.description, ("平均整流电流", "连续漏极电流", "Current")
+            original.output_current or original.description,
+            ("平均整流电流", "整流电流", "连续漏极电流", "Current"),
         )
         i_cand = parse_labeled_current_a(
-            candidate.output_current or candidate.description, ("平均整流电流", "连续漏极电流", "Current")
+            candidate.output_current or candidate.description,
+            ("平均整流电流", "整流电流", "连续漏极电流", "Current"),
         )
         if i_orig is not None and i_cand is not None and i_cand < i_orig * 0.99:
             failures.append(f"R09: Semiconductor current rating downgraded ({i_orig:g}A -> {i_cand:g}A)")

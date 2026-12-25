@@ -149,6 +149,10 @@ def _simulate_post_components(
             c2.jlc_part_class = t.jlc_part_class
             c2.manufacturer = t.manufacturer
             c2.manufacturer_part = t.manufacturer_part or t.display_title
+            if t.value:
+                c2.value = t.value
+            if t.tolerance:
+                c2.tolerance = t.tolerance
             if t.voltage_rating:
                 c2.voltage_rating = t.voltage_rating
             if t.dielectric:
@@ -365,7 +369,7 @@ class BomOptimizationAgent:
             trace.append(
                 {
                     "step": "apply_patch",
-                    "backup_dir": str(backup_dir),
+                    "backup_dir": str(backup_dir) if backup_dir else None,
                     "modified_files": modified_files,
                 }
             )
@@ -375,10 +379,11 @@ class BomOptimizationAgent:
                 eda_client=self.eda_client if verify_with_eda else None,
                 baseline_eda_errors=baseline_eda_errors,
             )
-            verification.backup_dir = str(backup_dir)
+            verification.backup_dir = str(backup_dir) if backup_dir else None
             if not verification.passed:
-                rollback_backup(parsed.project_dir, backup_dir)
-                verification.rolled_back = True
+                if backup_dir is not None:
+                    rollback_backup(parsed.project_dir, backup_dir)
+                    verification.rolled_back = True
                 actually_applied = False
                 trace.append({"step": "rollback_triggered", "reason": "Post-write verification gate failed"})
             else:

@@ -10,7 +10,7 @@ from pathlib import Path
 from jlc_bom_pilot import __version__
 from jlc_bom_pilot.agent.optimizer import BomOptimizationAgent, _simulate_post_components, render_markdown_report
 from jlc_bom_pilot.eda.client import EasyEdaCliClient
-from jlc_bom_pilot.eprj3.archive import open_project_workspace, pack_epro2, resolve_project_dir
+from jlc_bom_pilot.eprj3.archive import is_epro2_archive, open_project_workspace, pack_epro2, resolve_project_dir
 from jlc_bom_pilot.eprj3.parser import parse_eprj3_project
 from jlc_bom_pilot.eprj3.patcher import rollback_backup
 from jlc_bom_pilot.eprj3.validator import verify_project_after_patch
@@ -233,6 +233,17 @@ def cmd_export_bom(args: argparse.Namespace) -> int:
 
 
 def cmd_rollback(args: argparse.Namespace) -> int:
+    if is_epro2_archive(args.project_dir):
+        _print_json(
+            {
+                "ok": False,
+                "error": (
+                    "Source .epro2 archives are never overwritten in place (optimize outputs a separate "
+                    "*_optimized.epro2 archive); rollback applies to .eprj3 directories."
+                ),
+            }
+        )
+        return 1
     root = resolve_project_dir(args.project_dir)
     backup_root = root / ".jlc_bom_pilot_backup"
     if not backup_root.exists():
@@ -287,6 +298,10 @@ def cmd_demo(args: argparse.Namespace) -> int:
     import tempfile
 
     examples_root = Path(args.examples_dir).resolve()
+    if not examples_root.exists() and args.examples_dir == "examples":
+        repo_fallback = Path(__file__).resolve().parents[2] / "examples"
+        if repo_fallback.exists():
+            examples_root = repo_fallback
     case_dirs = sorted(p for p in examples_root.iterdir() if p.is_dir() and p.name.startswith("case")) if examples_root.exists() else []
     if not case_dirs:
         print(f"Error: No benchmark cases found under {examples_root}", file=sys.stderr)
@@ -507,7 +522,18 @@ def main(argv: list[str] | None = None) -> int:
                 pass
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        import zipfile as _zf
+
+        if isinstance(exc, _zf.BadZipFile):
+            print(f"Error: Invalid or corrupted .epro2 ZIP archive: {exc}", file=sys.stderr)
+            return 2
+        raise
 
 
 if __name__ == "__main__":
