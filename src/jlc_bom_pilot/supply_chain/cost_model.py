@@ -46,15 +46,15 @@ def compute_cost_breakdown(
             unknown_or_fake += 1
             extended_lines += 1
             unique_extended.add(part_key)
-        elif is_basic_class(part_class):
-            basic_lines += 1
-            unique_basic.add(part_key)
         else:
-            extended_lines += 1
-            unique_extended.add(part_key)
-
-        if cat_part and (cat_part.stock <= 0 or cat_part.status in {"out_of_stock", "obsolete"}):
-            out_of_stock += 1
+            if is_basic_class(part_class):
+                basic_lines += 1
+                unique_basic.add(part_key)
+            else:
+                extended_lines += 1
+                unique_extended.add(part_key)
+            if cat_part and (cat_part.stock <= 0 or cat_part.status in {"out_of_stock", "obsolete"}):
+                out_of_stock += 1
 
         unit_price = cat_part.unit_price_cny if cat_part else DEFAULT_UNKNOWN_UNIT_PRICE_CNY
         comp_cost += unit_price * board_qty

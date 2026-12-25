@@ -1,0 +1,19 @@
+{
+  "format": "eprj3",
+  "version": "4.1.140",
+  "title": "ESP32-C3 IoT Sensor Node",
+  "description": "案例1：典型 ESP32-C3 物联网开发板，包含大量 0402/0805 扩展库阻容与扩展库 AMS1117-3.3",
+  "schematics": [
+    {
+      "uuid": "99f58ce7e23a416a",
+      "name": "MainSchematic",
+      "pages": [
+        {
+          "uuid": "04af16a273259bba",
+          "name": "Sheet1",
+          "path": "sch/MainSchematic/Sheet1.esch2"
+        }
+      ]
+    }
+  ]
+}

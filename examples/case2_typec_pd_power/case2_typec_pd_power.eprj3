@@ -1,0 +1,19 @@
+{
+  "format": "eprj3",
+  "version": "4.1.140",
+  "title": "Type-C PD 20V Power Sink Board",
+  "description": "案例2：Type-C PD 20V 供电板，重点检验高压 VBUS_20V 电容 1.5x 耐压降额安全门禁",
+  "schematics": [
+    {
+      "uuid": "42c9bd6bc3a3cfa0",
+      "name": "MainSchematic",
+      "pages": [
+        {
+          "uuid": "98d3da723984ac7b",
+          "name": "Sheet1",
+          "path": "sch/MainSchematic/Sheet1.esch2"
+        }
+      ]
+    }
+  ]
+}

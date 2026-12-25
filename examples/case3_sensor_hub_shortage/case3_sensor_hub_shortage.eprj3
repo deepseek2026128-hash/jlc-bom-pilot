@@ -1,0 +1,19 @@
+{
+  "format": "eprj3",
+  "version": "4.1.140",
+  "title": "Industrial I2C Sensor Hub",
+  "description": "案例3：工业传感器采集板，含缺货/停产器件、社区伪编号 C9900003397 与 3 种冗余 10k 0402 料号合并",
+  "schematics": [
+    {
+      "uuid": "681cb998d177fd9a",
+      "name": "MainSchematic",
+      "pages": [
+        {
+          "uuid": "2bdc09c5d3aa2229",
+          "name": "Sheet1",
+          "path": "sch/MainSchematic/Sheet1.esch2"
+        }
+      ]
+    }
+  ]
+}

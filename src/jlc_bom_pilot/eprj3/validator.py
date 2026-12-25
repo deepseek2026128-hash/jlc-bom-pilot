@@ -161,7 +161,7 @@ def verify_project_after_patch(
                     msg = f"{fpath.name}:L{prob.get('line', '?')} [{prob.get('field', '')}] {prob.get('message', '')}"
                     if sev == "ERROR":
                         fmt_errors.append(msg)
-                    else:
+                    elif sev == "WARNING":
                         fmt_warnings.append(msg)
         checks.append(
             ValidationCheck(
