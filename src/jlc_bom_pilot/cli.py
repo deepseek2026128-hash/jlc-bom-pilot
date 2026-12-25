@@ -15,6 +15,7 @@ from jlc_bom_pilot.eprj3.patcher import rollback_backup
 from jlc_bom_pilot.eprj3.validator import verify_project_after_patch
 from jlc_bom_pilot.llm.providers import list_configured_providers
 from jlc_bom_pilot.mcp.server import serve_stdio
+from jlc_bom_pilot.models import OptimizationPolicy
 from jlc_bom_pilot.reporting import (
     compute_volume_cost_curve,
     export_jlc_smt_bom_csv,
@@ -92,12 +93,36 @@ def cmd_audit(args: argparse.Namespace) -> int:
     return 0
 
 
+def _build_policy_from_args(args: argparse.Namespace, project_dir: str | None = None) -> OptimizationPolicy:
+    policy = OptimizationPolicy.load_from_project(project_dir) if project_dir else OptimizationPolicy()
+    if getattr(args, "derating", None) is not None:
+        if args.derating < 1.0:
+            raise ValueError("--derating must be >= 1.0")
+        policy.rail_derating_factor = float(args.derating)
+    if getattr(args, "min_stock", None) is not None:
+        if args.min_stock < 0:
+            raise ValueError("--min-stock must be >= 0")
+        policy.min_stock = int(args.min_stock)
+    if getattr(args, "lock", None):
+        extra = [x.strip() for x in args.lock.split(",") if x.strip()]
+        policy.locked_designators = sorted(set(policy.locked_designators + extra))
+    if getattr(args, "protect_net", None):
+        extra_nets = [x.strip() for x in args.protect_net.split(",") if x.strip()]
+        policy.protected_net_prefixes = sorted(set(policy.protected_net_prefixes + extra_nets))
+    return policy
+
+
 def cmd_optimize(args: argparse.Namespace) -> int:
+    if args.qty < 1:
+        print("Error: --qty must be >= 1", file=sys.stderr)
+        return 2
     before_parsed = parse_eprj3_project(args.project_dir)
+    policy = _build_policy_from_args(args, args.project_dir)
     agent = BomOptimizationAgent(
         provider=args.provider,
         model=args.model,
         use_live_eda=args.live,
+        policy=policy,
     )
     res = agent.optimize(
         args.project_dir,
@@ -261,6 +286,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_opt.add_argument("--output-report", default=None, help="将 Markdown 优化报告写入指定文件路径")
     p_opt.add_argument("--output-html", default=None, help="生成交互式单文件 HTML 可视化仪表盘报告")
     p_opt.add_argument("--export-bom", default=None, help="导出优化后的嘉立创 SMT 标准 BOM CSV")
+    p_opt.add_argument("--lock", default=None, help="锁定禁止替换的位号列表，逗号分隔（如 R1,C1,U1）")
+    p_opt.add_argument("--protect-net", default=None, help="额外保护的精密/射频网络前缀，逗号分隔（如 ADC_,CLK_）")
+    p_opt.add_argument("--min-stock", type=int, default=None, help="候选器件最低库存门槛（默认 100）")
+    p_opt.add_argument("--derating", type=float, default=None, help="高压电源轨耐压降额系数（默认 1.5）")
     p_opt.add_argument("--json", action="store_true")
     p_opt.set_defaults(func=cmd_optimize)
 

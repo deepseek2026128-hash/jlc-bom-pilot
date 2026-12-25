@@ -33,3 +33,17 @@
 - **基线消融实验 & GitHub Actions CI**：
   - 新增 `eval/ablation_benchmark.py` 产出 `ABLATION_REPORT.md`：4 工程 35 颗器件实测证明无门禁基线会触发 9 起致命电气隐患，JLC-BOM-Pilot 拦截 27 项危险候选、实现 0 隐患且 5 片打样累计省 ¥544.50。
   - 新增 `.github/workflows/ci.yml`（Python 3.10 / 3.12 / 3.13 矩阵测试）、`LICENSE` 与 `docs/demo-video-script.md`，全量 20 项自动化测试（含 ReAct 驳回自纠测试）全部通过。
+
+## 2026-12-25 · Phase 4 — 全量代码库深度 Bug 审计（12 项缺陷修复）与工程策略引擎
+- **全库逐行审计并修复 12 项真实潜在 Bug**：
+  1. **ReAct `while...else` 陷阱修复**（`optimizer.py`）：原循环在重试耗尽或重试异常触发 `break` 时跳过 `else` 分支导致漏出提案；改为显式 `accepted` 标志 + `tried_lcsc` 历史去重集合 + 重试异常安全回退 `keep`。
+  2. **多部件器件 / 多图页碰撞修复**（`parser.py` & `patcher.py`）：`snapshot_signature` 与补丁索引由单键改为 `(doc_uuid, primitive_id)` 复合键，杜绝双运放多部件共用 `Unique ID` 或多图页重复局部 ID 覆盖。
+  3. **跨文档 Device UUID 一致性保护**（`patcher.py`）：更新 `DeviceName.name` 时保留本地 `DeviceName.uuid`，避免破坏 `DeviceName <-> Devices <-> ATTR(Device)` 引用一致。
+  4. **物理参数解析抗干扰加固**（`electrical_rules.py`）：`parse_resistance_ohms` 优先匹配带单位/标签阻值，修复 `"0402 10kΩ"` / `"1% 4.7kΩ"` 误匹配封装或精度数字的隐患；新增中英文标签提取避免 LDO 输入/输出电压混淆。
+  5. **跨写法冗余料号规范化合并**（`cost_model.py`）：`find_consolidation_groups` 按物理量纲与规范封装聚类，使 `10k` / `10kΩ` + `R0402` / `0402` 以及 `100nF` / `0.1uF` 无缝合并。
+  6. **推理模型 `<think>` 标签与 429/5xx 重试加固**（`providers.py`）：`extract_json_object` 先剥离 `<think>...</think>` 再倒序匹配代码块并支持平衡 JSON 解码；HTTP 层增加 429/5xx 指数退避重试。
+  7. **MCP 协议生命周期补全**（`mcp/server.py`）：补齐 `ping`、`resources/list`、`prompts/list`，兼容全部主流宿主客户端。
+  8. **其余细节清理**：移除 `parser.py` 死代码 `_RAIL_PATTERNS`、扩充分立半导体识别前缀（`catalog.py`）、校验 `--qty >= 1`（`cli.py`）、修复 `COMPATIBILITY_REPORT.md` 案例数动态渲染（`run_matrix.py`）。
+- **新增生产级工程策略引擎（`OptimizationPolicy`）**：
+  - 支持项目级 `.jlc-bom-pilot.json` 与 CLI 参数 `--lock`（位号锁）、`--protect-net`（精密/射频网络锁）、`--min-stock`（最低库存门槛）、`--derating`（自定义高压降额倍数）。
+- **验证**：新增 `tests/test_audit_regressions.py`（10 项回归测试），全量 **30 项自动化测试** 100% 通过。

@@ -30,6 +30,7 @@ from jlc_bom_pilot.llm.providers import MultiProviderLlmClient
 from jlc_bom_pilot.models import (
     BomComponent,
     CatalogPart,
+    OptimizationPolicy,
     OptimizationResult,
     ReplacementProposal,
     SafetyCheckResult,
@@ -152,6 +153,7 @@ class BomOptimizationAgent:
         use_live_eda: bool = False,
         feeder_fee_cny: float = DEFAULT_EXTENDED_FEEDER_FEE_CNY,
         max_react_retries: int = 2,
+        policy: OptimizationPolicy | None = None,
     ) -> None:
         self.eda_client = EasyEdaCliClient()
         self.catalog = PartCatalog(eda_client=self.eda_client, use_live=use_live_eda)
@@ -162,7 +164,8 @@ class BomOptimizationAgent:
             base_url=base_url,
         )
         self.use_live_eda = use_live_eda
-        self.feeder_fee_cny = feeder_fee_cny
+        self.policy = policy or OptimizationPolicy(feeder_fee_cny=feeder_fee_cny)
+        self.feeder_fee_cny = self.policy.feeder_fee_cny
         self.max_react_retries = max_react_retries
 
     def audit(self, project_dir: str | Path, board_qty: int = 5) -> dict[str, Any]:
@@ -228,6 +231,46 @@ class BomOptimizationAgent:
 
         for comp in parsed.components:
             cur_part = self.catalog.get(comp.lcsc_part)
+            # Policy Lock Gate: explicitly locked designators or precision/RF protected nets
+            if self.policy.is_designator_locked(comp.designator):
+                proposals.append(
+                    ReplacementProposal(
+                        designator=comp.designator,
+                        unique_id=comp.unique_id,
+                        primitive_id=comp.primitive_id,
+                        action="keep",
+                        original_lcsc=comp.lcsc_part,
+                        original_class=cur_part.jlc_part_class if cur_part else comp.jlc_part_class,
+                        original_package=normalize_package(comp.package or comp.footprint_name),
+                        original_value=comp.value,
+                        reason=f"受工程策略锁定保护（locked_designators 包含 {comp.designator}），跳过替换。",
+                        safety=SafetyCheckResult(passed=True, checked_rules=["LOCKED_BY_POLICY"]),
+                        llm_provider=self.llm.provider,
+                        llm_model=self.llm.model,
+                    )
+                )
+                continue
+
+            prot_net = self.policy.matched_protected_net(comp.connected_nets)
+            if prot_net is not None:
+                proposals.append(
+                    ReplacementProposal(
+                        designator=comp.designator,
+                        unique_id=comp.unique_id,
+                        primitive_id=comp.primitive_id,
+                        action="keep",
+                        original_lcsc=comp.lcsc_part,
+                        original_class=cur_part.jlc_part_class if cur_part else comp.jlc_part_class,
+                        original_package=normalize_package(comp.package or comp.footprint_name),
+                        original_value=comp.value,
+                        reason=f"位于精密/射频保护网络 `{prot_net}`（匹配 protected_net_prefixes），保守锁定原选型。",
+                        safety=SafetyCheckResult(passed=True, checked_rules=["PROTECTED_NET_POLICY"]),
+                        llm_provider=self.llm.provider,
+                        llm_model=self.llm.model,
+                    )
+                )
+                continue
+
             if not _needs_optimization(comp, cur_part, redundant_designators):
                 proposals.append(
                     ReplacementProposal(
@@ -623,7 +666,12 @@ class BomOptimizationAgent:
             rejected_log: list[dict[str, Any]] = []
             safe_candidates: list[tuple[CatalogPart, SafetyCheckResult]] = []
             for cand in cands:
-                chk = check_electrical_compatibility(comp, cand)
+                chk = check_electrical_compatibility(
+                    comp,
+                    cand,
+                    rail_derating_factor=self.policy.rail_derating_factor,
+                    min_stock=self.policy.min_stock,
+                )
                 if chk.passed:
                     safe_candidates.append((cand, chk))
                 else:
@@ -642,14 +690,22 @@ class BomOptimizationAgent:
                 target_lcsc = str(dec.get("target_lcsc") or "").strip().upper()
                 reason = str(dec.get("reason", "")).strip()
                 retry_count = 0
+                tried_lcsc: set[str] = set()
+                accepted = False
 
                 # ReAct safety gate verification loop
                 while action in {"replace", "consolidate"} and target_lcsc:
+                    tried_lcsc.add(target_lcsc)
                     cand = cand_by_lcsc.get(target_lcsc) or self.catalog.get(target_lcsc)
                     if cand is None:
                         failures = [f"Selected LCSC part '{target_lcsc}' not found in verified candidate pool"]
                     else:
-                        safety = check_electrical_compatibility(comp, cand)
+                        safety = check_electrical_compatibility(
+                            comp,
+                            cand,
+                            rail_derating_factor=self.policy.rail_derating_factor,
+                            min_stock=self.policy.min_stock,
+                        )
                         if safety.passed:
                             results.append(
                                 ReplacementProposal(
@@ -670,6 +726,7 @@ class BomOptimizationAgent:
                                     retry_count=retry_count,
                                 )
                             )
+                            accepted = True
                             break
                         failures = safety.hard_failures
 
@@ -684,7 +741,6 @@ class BomOptimizationAgent:
                         }
                     )
                     if retry_count >= self.max_react_retries:
-                        # Fallback to safest verified option or keep
                         action = "keep"
                         target_lcsc = ""
                         reason = f"模型提案未通过安全门禁（{'; '.join(failures)}），已自动回退保护。"
@@ -701,16 +757,30 @@ class BomOptimizationAgent:
                             "stock": p.stock,
                         }
                         for p in cands
-                        if p.lcsc_part.upper() != target_lcsc
+                        if p.lcsc_part.upper() not in tried_lcsc
                     ]
                     corr_prompt = build_correction_prompt(comp.designator, target_lcsc, failures, remaining)
-                    corr_resp = self.llm.complete_json(SYSTEM_PROMPT, corr_prompt)
-                    dec = corr_resp.parsed
-                    action = str(dec.get("action", "keep")).strip().lower()
-                    target_lcsc = str(dec.get("target_lcsc") or "").strip().upper()
-                    reason = str(dec.get("reason", "")).strip()
-                else:
-                    # LLM chose keep or flag_manual (or exhausted retries)
+                    try:
+                        corr_resp = self.llm.complete_json(SYSTEM_PROMPT, corr_prompt)
+                        dec = corr_resp.parsed
+                        action = str(dec.get("action", "keep")).strip().lower()
+                        target_lcsc = str(dec.get("target_lcsc") or "").strip().upper()
+                        reason = str(dec.get("reason", "")).strip()
+                    except Exception as exc:
+                        trace.append(
+                            {
+                                "step": "react_retry_error",
+                                "designator": comp.designator,
+                                "error": str(exc),
+                            }
+                        )
+                        action = "keep"
+                        target_lcsc = ""
+                        reason = f"ReAct 重试解析异常（{exc}），安全门禁自动保守留用原器件。"
+                        break
+
+                if not accepted:
+                    # LLM chose keep/flag_manual, exhausted retries, or retry failed -> safe keep
                     results.append(
                         ReplacementProposal(
                             designator=comp.designator,

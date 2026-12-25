@@ -5,7 +5,13 @@ from __future__ import annotations
 from collections import defaultdict
 
 from jlc_bom_pilot.models import BomComponent, CatalogPart, CostBreakdown
-from jlc_bom_pilot.supply_chain.electrical_rules import is_fake_or_invalid_lcsc
+from jlc_bom_pilot.supply_chain.electrical_rules import (
+    is_fake_or_invalid_lcsc,
+    normalize_package,
+    parse_capacitance_farads,
+    parse_resistance_ohms,
+    parse_voltage_v,
+)
 
 DEFAULT_EXTENDED_FEEDER_FEE_CNY = 20.0  # 嘉立创国内 SMT 扩展库换料费基准 (¥20/种)
 DEFAULT_UNKNOWN_UNIT_PRICE_CNY = 0.20
@@ -82,22 +88,43 @@ def compute_cost_breakdown(
     )
 
 
+def _canonical_value_key(comp: BomComponent) -> str:
+    cat = comp.component_category
+    if cat == "resistor":
+        r = parse_resistance_ohms(comp.value or comp.description)
+        if r is not None:
+            return f"R:{r:.6g}"
+    elif cat == "capacitor":
+        c = parse_capacitance_farads(comp.value or comp.description)
+        if c is not None:
+            return f"C:{c:.6g}"
+    elif cat == "ldo":
+        v = parse_voltage_v(comp.output_voltage or comp.value or comp.description)
+        if v is not None:
+            return f"LDO:{v:.4g}V"
+    return (comp.value or comp.name or "").strip().lower()
+
+
 def find_consolidation_groups(components: list[BomComponent]) -> list[dict[str, object]]:
-    """Identify redundant BOM lines with identical `(category, value, package)` but different LCSC codes."""
+    """Identify redundant BOM lines with identical canonical `(category, value, package)` but different LCSC codes."""
     groups: dict[tuple[str, str, str], list[BomComponent]] = defaultdict(list)
     for c in components:
         if c.component_category in {"resistor", "capacitor", "ldo", "diode", "mosfet"}:
-            key = (c.component_category, (c.value or "").strip().lower(), (c.package or "").strip().upper())
+            key = (
+                c.component_category,
+                _canonical_value_key(c),
+                normalize_package(c.package or c.footprint_name),
+            )
             groups[key].append(c)
 
     redundant: list[dict[str, object]] = []
-    for (cat, val, pkg), items in groups.items():
+    for (cat, _canon_val, pkg), items in groups.items():
         lcsc_set = sorted({(i.lcsc_part or "").upper() for i in items if i.lcsc_part})
         if len(lcsc_set) > 1:
             redundant.append(
                 {
                     "category": cat,
-                    "value": val,
+                    "value": items[0].value,
                     "package": pkg,
                     "distinct_lcsc_codes": lcsc_set,
                     "designators": [i.designator for i in items],

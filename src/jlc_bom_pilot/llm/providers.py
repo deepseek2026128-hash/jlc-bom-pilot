@@ -160,20 +160,42 @@ def load_dotenv(env_path: str | Path = ".env") -> None:
 
 
 def extract_json_object(text: str) -> dict[str, Any]:
-    """Robustly extract a JSON object from LLM text (handles markdown code fences)."""
-    raw = text.strip()
-    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw, re.DOTALL)
-    if fence:
-        raw = fence.group(1)
-    else:
-        start = raw.find("{")
-        end = raw.rfind("}")
-        if start != -1 and end != -1 and end > start:
-            raw = raw[start : end + 1]
-    obj = json.loads(raw)
-    if not isinstance(obj, dict):
-        raise ValueError("Expected top-level JSON object from LLM")
-    return obj
+    """Robustly extract the final JSON object from LLM output.
+
+    Safely strips `<think>...</think>` reasoning blocks (DeepSeek-R1 / QwQ / Claude thinking),
+    scans fenced JSON blocks from last to first, and falls back to balanced JSON decoding.
+    """
+    raw = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
+
+    # Prefer the LAST fenced JSON block (final answer after reasoning)
+    fences = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", raw, flags=re.DOTALL)
+    for block in reversed(fences):
+        try:
+            obj = json.loads(block)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            continue
+
+    # Balanced JSON scan from raw text
+    decoder = json.JSONDecoder()
+    idx = 0
+    last_dict: dict[str, Any] | None = None
+    while idx < len(raw):
+        brace = raw.find("{", idx)
+        if brace == -1:
+            break
+        try:
+            obj, end_idx = decoder.raw_decode(raw, brace)
+            if isinstance(obj, dict):
+                last_dict = obj
+            idx = max(end_idx, brace + 1)
+        except json.JSONDecodeError:
+            idx = brace + 1
+
+    if last_dict is not None:
+        return last_dict
+    raise ValueError("No valid top-level JSON object found in LLM response")
 
 
 @dataclass
@@ -248,21 +270,34 @@ class MultiProviderLlmClient:
             latency_ms=latency,
         )
 
-    def _post_json(self, url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read().decode("utf-8", errors="replace")
-            raise RuntimeError(f"HTTP {exc.code} from {url}: {err_body[:400]}") from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError(f"Network error calling {url}: {exc}") from exc
+    def _post_json(
+        self,
+        url: str,
+        headers: dict[str, str],
+        body: dict[str, Any],
+        max_retries: int = 2,
+    ) -> dict[str, Any]:
+        payload = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        last_exc: Exception | None = None
+        for attempt in range(max_retries + 1):
+            req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="replace")
+                if exc.code in {429, 500, 502, 503, 504} and attempt < max_retries:
+                    time.sleep(1.5 * (2**attempt))
+                    last_exc = exc
+                    continue
+                raise RuntimeError(f"HTTP {exc.code} from {url}: {err_body[:400]}") from exc
+            except urllib.error.URLError as exc:
+                if attempt < max_retries:
+                    time.sleep(1.5 * (2**attempt))
+                    last_exc = exc
+                    continue
+                raise RuntimeError(f"Network error calling {url}: {exc}") from exc
+        raise RuntimeError(f"Failed calling {url} after retries: {last_exc}")
 
     def _call_openai(self, system_prompt: str, user_prompt: str) -> tuple[str, int, int]:
         url = f"{self.base_url}/chat/completions"

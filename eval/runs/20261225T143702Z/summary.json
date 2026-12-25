@@ -1,0 +1,172 @@
+{
+  "timestamp": "20261225T143702Z",
+  "verified_global_vendors": [],
+  "rows": [
+    {
+      "vendor": "Deterministic Baseline",
+      "provider": "deterministic",
+      "model": "rule-engine-v1",
+      "status": "PASS",
+      "passed_cases": 4,
+      "total_cases": 4,
+      "avg_savings_cny": 136.12,
+      "total_ms": 4452,
+      "cases": [
+        {
+          "case": "case1_esp32_iot_node",
+          "passed": true,
+          "errors": [],
+          "basic_before_pct": 10.0,
+          "basic_after_pct": 90.0,
+          "feeder_fee_saved_cny": 160.0,
+          "savings_cny": 161.29,
+          "duration_ms": 1389,
+          "react_retries": 0
+        },
+        {
+          "case": "case2_typec_pd_power",
+          "passed": true,
+          "errors": [],
+          "basic_before_pct": 0.0,
+          "basic_after_pct": 75.0,
+          "feeder_fee_saved_cny": 100.0,
+          "savings_cny": 100.87,
+          "duration_ms": 1023,
+          "react_retries": 0
+        },
+        {
+          "case": "case3_sensor_hub_shortage",
+          "passed": true,
+          "errors": [],
+          "basic_before_pct": 0.0,
+          "basic_after_pct": 88.89,
+          "feeder_fee_saved_cny": 160.0,
+          "savings_cny": 160.28,
+          "duration_ms": 914,
+          "react_retries": 0
+        },
+        {
+          "case": "case4_motor_24v_driver",
+          "passed": true,
+          "errors": [],
+          "basic_before_pct": 0.0,
+          "basic_after_pct": 75.0,
+          "feeder_fee_saved_cny": 120.0,
+          "savings_cny": 122.06,
+          "duration_ms": 1126,
+          "react_retries": 0
+        }
+      ]
+    },
+    {
+      "vendor": "OpenAI",
+      "provider": "openai",
+      "model": "gpt-4o-mini",
+      "status": "SKIPPED (API key not set)",
+      "passed_cases": 0,
+      "total_cases": 4,
+      "avg_savings_cny": 0.0,
+      "total_ms": 0,
+      "cases": []
+    },
+    {
+      "vendor": "Anthropic",
+      "provider": "anthropic",
+      "model": "claude-3-5-sonnet-20241022",
+      "status": "SKIPPED (API key not set)",
+      "passed_cases": 0,
+      "total_cases": 4,
+      "avg_savings_cny": 0.0,
+      "total_ms": 0,
+      "cases": []
+    },
+    {
+      "vendor": "Google",
+      "provider": "google",
+      "model": "gemini-2.5-flash",
+      "status": "SKIPPED (API key not set)",
+      "passed_cases": 0,
+      "total_cases": 4,
+      "avg_savings_cny": 0.0,
+      "total_ms": 0,
+      "cases": []
+    },
+    {
+      "vendor": "DeepSeek",
+      "provider": "deepseek",
+      "model": "deepseek-chat",
+      "status": "SKIPPED (API key not set)",
+      "passed_cases": 0,
+      "total_cases": 4,
+      "avg_savings_cny": 0.0,
+      "total_ms": 0,
+      "cases": []
+    },
+    {
+      "vendor": "Alibaba Qwen",
+      "provider": "qwen",
+      "model": "qwen-plus",
+      "status": "SKIPPED (API key not set)",
+      "passed_cases": 0,
+      "total_cases": 4,
+      "avg_savings_cny": 0.0,
+      "total_ms": 0,
+      "cases": []
+    },
+    {
+      "vendor": "Zhipu GLM",
+      "provider": "glm",
+      "model": "glm-4-plus",
+      "status": "SKIPPED (API key not set)",
+      "passed_cases": 0,
+      "total_cases": 4,
+      "avg_savings_cny": 0.0,
+      "total_ms": 0,
+      "cases": []
+    },
+    {
+      "vendor": "Moonshot Kimi",
+      "provider": "kimi",
+      "model": "moonshot-v1-32k",
+      "status": "SKIPPED (API key not set)",
+      "passed_cases": 0,
+      "total_cases": 4,
+      "avg_savings_cny": 0.0,
+      "total_ms": 0,
+      "cases": []
+    },
+    {
+      "vendor": "MiniMax",
+      "provider": "minimax",
+      "model": "MiniMax-Text-01",
+      "status": "SKIPPED (API key not set)",
+      "passed_cases": 0,
+      "total_cases": 4,
+      "avg_savings_cny": 0.0,
+      "total_ms": 0,
+      "cases": []
+    },
+    {
+      "vendor": "ByteDance Doubao",
+      "provider": "doubao",
+      "model": "doubao-1-5-pro-32k-250115",
+      "status": "SKIPPED (API key not set)",
+      "passed_cases": 0,
+      "total_cases": 4,
+      "avg_savings_cny": 0.0,
+      "total_ms": 0,
+      "cases": []
+    },
+    {
+      "vendor": "xAI",
+      "provider": "xai",
+      "model": "grok-3-mini",
+      "status": "SKIPPED (API key not set)",
+      "passed_cases": 0,
+      "total_cases": 4,
+      "avg_savings_cny": 0.0,
+      "total_ms": 0,
+      "cases": []
+    }
+  ]
+}

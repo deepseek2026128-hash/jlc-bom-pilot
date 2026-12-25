@@ -20,13 +20,6 @@ from typing import Any
 
 from jlc_bom_pilot.models import BomComponent, Eprj3Record
 
-_RAIL_PATTERNS: list[tuple[re.Pattern[str], float | None]] = [
-    (re.compile(r"(?:VBUS|VIN|VBAT|VCC|VDD|PWR|DC|HV)[_-]?(\d+(?:\.\d+)?)V", re.IGNORECASE), None),
-    (re.compile(r"\+?(\d+(?:\.\d+)?)V(\d+)?(?:\b|_|RAIL|IN|OUT)", re.IGNORECASE), None),
-    (re.compile(r"(?:^|[^A-Z0-9])(\d+)V(\d+)(?:$|[^A-Z0-9])", re.IGNORECASE), None),
-    (re.compile(r"\bVBUS\b", re.IGNORECASE), 20.0),
-]
-
 
 @dataclass
 class ParsedDocument:
@@ -55,9 +48,14 @@ class ParsedProject:
     wire_count: int = 0
 
     def snapshot_signature(self) -> dict[str, Any]:
-        """Return deterministic engineering conservation signature (Unique ID, Designator, coords, nets)."""
+        """Return deterministic engineering conservation signature keyed by (doc_uuid, primitive_id).
+
+        Keying by doc_uuid + primitive_id safely handles multi-sheet projects and multi-part
+        components (e.g. dual op-amps U3.1/U3.2 sharing one Unique ID) without silent collisions.
+        """
         comp_sigs = {
-            c.unique_id or c.primitive_id: {
+            f"{c.doc_uuid}:{c.primitive_id}": {
+                "unique_id": c.unique_id,
                 "designator": c.designator,
                 "primitive_id": c.primitive_id,
                 "x": c.x,

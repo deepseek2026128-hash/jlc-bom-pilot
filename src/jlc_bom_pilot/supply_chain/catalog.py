@@ -54,9 +54,9 @@ def _infer_category_from_attrs(attrs: dict[str, Any], desc: str) -> str:
         return "capacitor"
     if des.startswith("LED") or "发光" in dl:
         return "led"
-    if des.startswith("D") or "二极管" in dl:
+    if des.startswith("D") or "二极管" in dl or any(k in mpn for k in ("ss14", "ss34", "1n4148", "b5819", "us1m", "es1j")):
         return "diode"
-    if des.startswith("Q") or "mos" in dl or "ao3400" in mpn:
+    if des.startswith("Q") or "mos" in dl or any(k in mpn for k in ("ao34", "si23", "2n7002", "bss138", "irlz")):
         return "mosfet"
     return "other"
 

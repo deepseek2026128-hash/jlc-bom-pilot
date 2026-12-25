@@ -3,7 +3,50 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+import json
+from pathlib import Path
 from typing import Any
+
+
+@dataclass
+class OptimizationPolicy:
+    """Configurable engineering guardrails for BOM optimization (CLI flags or .jlc-bom-pilot.json)."""
+
+    rail_derating_factor: float = 1.5
+    min_stock: int = 100
+    feeder_fee_cny: float = 20.0
+    locked_designators: list[str] = field(default_factory=list)
+    protected_net_prefixes: list[str] = field(default_factory=lambda: ["VREF_", "RF_", "ANT_"])
+
+    def is_designator_locked(self, designator: str) -> bool:
+        des = (designator or "").strip().upper()
+        return any(des == x.strip().upper() for x in self.locked_designators if x.strip())
+
+    def matched_protected_net(self, nets: list[str]) -> str | None:
+        prefixes = [p.strip().upper() for p in self.protected_net_prefixes if p.strip()]
+        for net in nets:
+            nu = net.strip().upper()
+            for pref in prefixes:
+                if nu.startswith(pref):
+                    return net
+        return None
+
+    @classmethod
+    def load_from_project(cls, project_dir: str | Path) -> "OptimizationPolicy":
+        cfg_path = Path(project_dir).resolve() / ".jlc-bom-pilot.json"
+        if not cfg_path.exists():
+            return cls()
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        return cls(
+            rail_derating_factor=float(data.get("rail_derating_factor", 1.5)),
+            min_stock=int(data.get("min_stock", 100)),
+            feeder_fee_cny=float(data.get("feeder_fee_cny", 20.0)),
+            locked_designators=[str(x) for x in data.get("locked_designators", [])],
+            protected_net_prefixes=[str(x) for x in data.get("protected_net_prefixes", ["VREF_", "RF_", "ANT_"])],
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
 
 
 @dataclass

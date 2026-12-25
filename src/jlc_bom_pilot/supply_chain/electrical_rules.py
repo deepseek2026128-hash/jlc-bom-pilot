@@ -89,22 +89,40 @@ def normalize_package(pkg: str) -> str:
 
 
 def parse_resistance_ohms(text: str) -> float | None:
-    """Parse resistance strings like '10kΩ', '5.1k', '22R', '2R2', '4K7', '100Ω', '1M'."""
+    """Parse resistance strings like '10kΩ', '5.1k', '22R', '2R2', '4K7', '0402 10kΩ', '阻值:10kΩ;'."""
     if not text:
         return None
-    s = text.strip().replace("Ω", "").replace("ohm", "").replace("OHM", "").replace(" ", "")
-    # Notation like 4K7, 2R2, 1M5
-    m_infix = re.fullmatch(r"(\d+)([RrKkMm])(\d+)", s)
+    raw = text.strip()
+    # 1. Explicit labeled field in LCSC Chinese/English description
+    m_lbl = re.search(r"(?:阻值|Resistance)\s*[:：]\s*([0-9.]+)\s*([mMkKgGrR])?(?:Ω|ohm)?", raw, re.IGNORECASE)
+    if m_lbl:
+        return _scale_ohms(float(m_lbl.group(1)), m_lbl.group(2) or "")
+
+    # 2. Infix notation anywhere as standalone token: 4K7, 2R2, 1M5
+    m_infix = re.search(r"(?<![A-Za-z0-9])(\d+)([RrKkMm])(\d+)(?![A-Za-z0-9])", raw)
     if m_infix:
         num = float(f"{m_infix.group(1)}.{m_infix.group(3)}")
         mult = {"R": 1.0, "K": 1e3, "M": 1e6}[m_infix.group(2).upper()]
         return num * mult
 
-    m = re.search(r"(\d+(?:\.\d+)?)\s*([mMkKgGrR])?", s)
-    if not m:
-        return None
-    val = float(m.group(1))
-    unit = (m.group(2) or "").strip()
+    # 3. Explicit ohm symbol: '10kΩ', '22Ω', '100ohm'
+    m_ohm = re.search(r"(\d+(?:\.\d+)?)\s*([mMkKgG])?\s*(?:Ω|ohm)", raw, re.IGNORECASE)
+    if m_ohm:
+        return _scale_ohms(float(m_ohm.group(1)), m_ohm.group(2) or "")
+
+    # 4. Unit-suffixed token (e.g. '10k', '4.7K', '22R', '1M') — avoids matching package codes like '0402' or '1%'
+    m_unit = re.search(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*([kKMGmrR])(?![A-Za-z0-9%])", raw)
+    if m_unit:
+        return _scale_ohms(float(m_unit.group(1)), m_unit.group(2))
+
+    # 5. Pure bare number only (e.g. "100" or "4700")
+    m_bare = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*", raw)
+    if m_bare:
+        return float(m_bare.group(1))
+    return None
+
+
+def _scale_ohms(val: float, unit: str) -> float:
     if unit == "m":
         return val * 1e-3
     if unit in ("k", "K"):
@@ -114,6 +132,35 @@ def parse_resistance_ohms(text: str) -> float | None:
     if unit in ("G", "g"):
         return val * 1e9
     return val
+
+
+def parse_labeled_voltage_v(text: str, labels: tuple[str, ...]) -> float | None:
+    """Extract voltage from a specific labeled clause (e.g. '输出电压:3.3V;') before falling back."""
+    if not text:
+        return None
+    for lbl in labels:
+        m = re.search(rf"{lbl}[^:：;]*[:：]\s*(\d+(?:\.\d+)?)\s*(m)?V", text, re.IGNORECASE)
+        if m:
+            val = float(m.group(1))
+            return val * 1e-3 if m.group(2) else val
+    return parse_voltage_v(text)
+
+
+def parse_labeled_current_a(text: str, labels: tuple[str, ...]) -> float | None:
+    """Extract current from a specific labeled clause (e.g. '平均整流电流(Io):3A;') before falling back."""
+    if not text:
+        return None
+    for lbl in labels:
+        m = re.search(rf"{lbl}[^:：;]*[:：]\s*(\d+(?:\.\d+)?)\s*(m|u|µ)?A", text, re.IGNORECASE)
+        if m:
+            val = float(m.group(1))
+            pref = (m.group(2) or "").lower()
+            if pref == "m":
+                return val * 1e-3
+            if pref in ("u", "µ"):
+                return val * 1e-6
+            return val
+    return parse_current_a(text)
 
 
 def parse_capacitance_farads(text: str) -> float | None:
@@ -206,18 +253,23 @@ def check_electrical_compatibility(
     original: BomComponent,
     candidate: CatalogPart,
     rail_derating_factor: float = 1.5,
+    min_stock: int = 1,
 ) -> SafetyCheckResult:
     """Run all deterministic electrical & supply-chain safety gates on `(original -> candidate)`."""
     failures: list[str] = []
     warnings: list[str] = []
     checked: list[str] = []
 
-    # R01: Supply-chain validity & fake C99xxxxxxx rejection
+    # R01: Supply-chain validity, minimum stock floor, & fake C99xxxxxxx rejection
     checked.append("R01_VALID_LCSC_AND_STOCK")
     if is_fake_or_invalid_lcsc(candidate.lcsc_part):
         failures.append(f"R01: Candidate '{candidate.lcsc_part}' is invalid or a community fake C99xxxxxxx code")
     if candidate.status in {"out_of_stock", "obsolete", "discontinued"} or candidate.stock <= 0:
         failures.append(f"R01: Candidate {candidate.lcsc_part} is unavailable (status={candidate.status}, stock={candidate.stock})")
+    elif candidate.stock < min_stock:
+        failures.append(
+            f"R01: Candidate {candidate.lcsc_part} stock ({candidate.stock}) is below policy floor (min_stock={min_stock})"
+        )
 
     # R02: Strict footprint / package compatibility
     checked.append("R02_PACKAGE_MATCH")
@@ -323,8 +375,14 @@ def check_electrical_compatibility(
 
     elif cat == "ldo":
         checked.append("R08_LDO_COMPATIBILITY")
-        vo_orig = parse_voltage_v(original.output_voltage or original.value or original.description)
-        vo_cand = parse_voltage_v(candidate.output_voltage or candidate.value or candidate.description)
+        vo_orig = parse_labeled_voltage_v(
+            original.output_voltage or original.value or original.description,
+            ("输出电压", "Output Voltage"),
+        )
+        vo_cand = parse_labeled_voltage_v(
+            candidate.output_voltage or candidate.value or candidate.description,
+            ("输出电压", "Output Voltage"),
+        )
         if vo_orig is None or vo_cand is None or not math.isclose(vo_orig, vo_cand, rel_tol=1e-2):
             failures.append(f"R08: LDO output voltage mismatch (orig={vo_orig}V, cand={vo_cand}V)")
 
@@ -333,8 +391,12 @@ def check_electrical_compatibility(
         if fam_orig and fam_cand and fam_orig != fam_cand:
             failures.append(f"R08: LDO pinout family mismatch ({fam_orig} vs {fam_cand})")
 
-        io_orig = parse_current_a(original.output_current or original.description)
-        io_cand = parse_current_a(candidate.output_current or candidate.description)
+        io_orig = parse_labeled_current_a(
+            original.output_current or original.description, ("输出电流", "Output Current")
+        )
+        io_cand = parse_labeled_current_a(
+            candidate.output_current or candidate.description, ("输出电流", "Output Current")
+        )
         if io_orig is not None and io_cand is not None and io_cand < io_orig * 0.99:
             failures.append(f"R08: LDO output current insufficient ({io_cand:g}A < {io_orig:g}A)")
 
@@ -348,8 +410,12 @@ def check_electrical_compatibility(
     elif cat in {"diode", "mosfet", "led"}:
         checked.append("R09_SEMICONDUCTOR_SOA")
         # Voltage SOA check (V_RRM / V_DS)
-        v_orig = parse_voltage_v(original.voltage_rating or original.description)
-        v_cand = parse_voltage_v(candidate.voltage_rating or candidate.description)
+        v_orig = parse_labeled_voltage_v(
+            original.voltage_rating or original.description, ("反向耐压", "漏源电压", "Voltage")
+        )
+        v_cand = parse_labeled_voltage_v(
+            candidate.voltage_rating or candidate.description, ("反向耐压", "漏源电压", "Voltage")
+        )
         if v_orig is not None and v_cand is not None and v_cand < v_orig - 1e-6:
             failures.append(f"R09: Semiconductor reverse/drain voltage downgraded ({v_orig:g}V -> {v_cand:g}V)")
         if (
@@ -365,8 +431,12 @@ def check_electrical_compatibility(
             )
 
         # Current SOA check (I_F / I_D) — prevents downgrading 3A SS34 to 1A SS14!
-        i_orig = parse_current_a(original.output_current or original.description)
-        i_cand = parse_current_a(candidate.output_current or candidate.description)
+        i_orig = parse_labeled_current_a(
+            original.output_current or original.description, ("平均整流电流", "连续漏极电流", "Current")
+        )
+        i_cand = parse_labeled_current_a(
+            candidate.output_current or candidate.description, ("平均整流电流", "连续漏极电流", "Current")
+        )
         if i_orig is not None and i_cand is not None and i_cand < i_orig * 0.99:
             failures.append(f"R09: Semiconductor current rating downgraded ({i_orig:g}A -> {i_cand:g}A)")
 

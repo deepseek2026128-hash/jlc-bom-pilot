@@ -154,9 +154,18 @@ def apply_proposals_to_eprj3(
     if not actionable:
         return backup_dir, []
 
-    # Map component primitive_id -> proposal
-    by_prim: dict[str, ReplacementProposal] = {p.primitive_id: p for p in actionable}
-    comp_by_prim = {c.primitive_id: c for c in project.components}
+    # Map (doc_uuid, primitive_id) -> component & proposal so multi-sheet schematics never collide
+    comp_by_key: dict[tuple[str, str], Any] = {(c.doc_uuid, c.primitive_id): c for c in project.components}
+    by_key: dict[tuple[str, str], ReplacementProposal] = {}
+    for p in actionable:
+        matched = [k for k, c in comp_by_key.items() if c.primitive_id == p.primitive_id and c.designator == p.designator]
+        if matched:
+            for k in matched:
+                by_key[k] = p
+        else:
+            for k, c in comp_by_key.items():
+                if c.primitive_id == p.primitive_id:
+                    by_key[k] = p
 
     # Group documents by file path so multi-doc files preserve exact doc boundaries
     docs_by_file: dict[str, list[ParsedDocument]] = {}
@@ -175,11 +184,13 @@ def apply_proposals_to_eprj3(
                 next_ticket = doc.max_ticket + 1
                 appended: list[str] = []
 
-                for prim_id, prop in by_prim.items():
+                for (doc_uuid, prim_id), prop in by_key.items():
+                    if doc_uuid != doc.doc_uuid:
+                        continue
                     comp_rec = doc.records.get(("COMPONENT", prim_id))
                     if comp_rec is None or comp_rec.deleted or not isinstance(comp_rec.payload, dict):
                         continue
-                    comp_obj = comp_by_prim.get(prim_id)
+                    comp_obj = comp_by_key.get((doc_uuid, prim_id))
                     if comp_obj is None or prop.target_part is None:
                         continue
 
@@ -202,7 +213,7 @@ def apply_proposals_to_eprj3(
                         appended.append(_format_v3_line(outer, payload))
                         next_ticket += 1
 
-                    # Update COMPONENT DeviceName wire metadata while keeping coordinates/Unique ID intact
+                    # Update COMPONENT DeviceName display name while preserving local Device UUID & Unique ID
                     comp_payload = dict(comp_rec.payload)
                     wire_attrs = dict(comp_payload.get("attrs", {}))
                     try:
@@ -212,8 +223,6 @@ def apply_proposals_to_eprj3(
                     except json.JSONDecodeError:
                         dn = {}
                     dn["name"] = target.display_title or target.manufacturer_part
-                    if target.device_uuid:
-                        dn["uuid"] = target.device_uuid
                     wire_attrs["DeviceName"] = json.dumps(dn, ensure_ascii=False, separators=(",", ":"))
                     comp_payload["attrs"] = wire_attrs
                     appended.append(

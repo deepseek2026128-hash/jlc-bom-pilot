@@ -54,7 +54,7 @@ cd jlc-bom-pilot
 pip install -e .
 ```
 
-### 2. 一键运行全部 20 项自动化验收测试
+### 2. 一键运行全部 30 项自动化验收测试（含 12 项审计回归测试）
 
 ```bash
 # Windows PowerShell
@@ -78,7 +78,8 @@ jlc-bom-pilot optimize examples/case2_typec_pd_power --qty 5 \
   --output-html report_case2.html --export-bom bom_case2_jlc.csv
 
 # 3) 开启实时立创库搜索 + 安全回写 .eprj3 + 双重校验（失败自动回滚）
-jlc-bom-pilot optimize examples/case1_esp32_iot_node --live --apply
+#    支持工程策略锁：--lock 锁定位号、--protect-net 保护精密/射频网络、--min-stock 最低库存、--derating 降额倍数
+jlc-bom-pilot optimize examples/case1_esp32_iot_node --live --apply --min-stock 1000 --derating 1.5
 
 # 4) 查看备份快照或一键字节级回滚
 jlc-bom-pilot rollback examples/case1_esp32_iot_node --list

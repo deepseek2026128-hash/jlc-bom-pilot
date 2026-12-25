@@ -1,15 +1,15 @@
 # JLC-BOM-Pilot 全球多模型厂商同任务兼容性实测报告
 
-- **评测时间 (UTC)**：`20261225T142204Z`
-- **测试工程集**：`case1_esp32_iot_node, case2_typec_pd_power, case3_sensor_hub_shortage, case4_motor_24v_driver`（同一代码版本、同一组 3 个 `.eprj3` 样例）
-- **已通过全部 3 项验收的模型厂商数**：**0**（尚未配置在线模型 API Key，当前仅完成本地基线验证）
-- **详细 Trace 归档目录**：`eval/runs/20261225T142204Z/`
+- **评测时间 (UTC)**：`20261225T143702Z`
+- **测试工程集**：`case1_esp32_iot_node, case2_typec_pd_power, case3_sensor_hub_shortage, case4_motor_24v_driver`（同一代码版本、同一组 4 个 `.eprj3` 样例）
+- **已通过全部 4 项验收的模型厂商数**：**0**（尚未配置在线模型 API Key，当前仅完成本地基线验证）
+- **详细 Trace 归档目录**：`eval/runs/20261225T143702Z/`
 
 ## 厂商实测总览
 
 | 厂商 (Vendor) | Provider | 模型 (Model) | 状态 | 通过案例 | 平均节省 (5片) | 总耗时 (ms) |
 | :--- | :--- | :--- | :--- | :---: | ---: | ---: |
-| Deterministic Baseline | `deterministic` | `rule-engine-v1` | **PASS** | 4/4 | ¥136.12 | 3944 |
+| Deterministic Baseline | `deterministic` | `rule-engine-v1` | **PASS** | 4/4 | ¥136.12 | 4452 |
 | OpenAI | `openai` | `gpt-4o-mini` | **SKIPPED (API key not set)** | 0/4 | ¥0.00 | 0 |
 | Anthropic | `anthropic` | `claude-3-5-sonnet-20241022` | **SKIPPED (API key not set)** | 0/4 | ¥0.00 | 0 |
 | Google | `google` | `gemini-2.5-flash` | **SKIPPED (API key not set)** | 0/4 | ¥0.00 | 0 |
