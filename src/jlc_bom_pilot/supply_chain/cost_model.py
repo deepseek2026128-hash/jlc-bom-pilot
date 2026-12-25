@@ -40,6 +40,13 @@ def compute_cost_breakdown(
     unique_extended: set[str] = set()
     unique_all: set[str] = set()
 
+    # Pre-count per-part quantities across the board so tiered volume price breaks apply accurately
+    counts_by_lcsc: dict[str, int] = defaultdict(int)
+    for comp in components:
+        code = (comp.lcsc_part or "").strip().upper()
+        if code:
+            counts_by_lcsc[code] += 1
+
     for comp in components:
         lcsc = (comp.lcsc_part or "").strip().upper()
         cat_part = catalog_by_lcsc.get(lcsc)
@@ -62,7 +69,11 @@ def compute_cost_breakdown(
             if cat_part and (cat_part.stock <= 0 or cat_part.status in {"out_of_stock", "obsolete"}):
                 out_of_stock += 1
 
-        unit_price = cat_part.unit_price_cny if cat_part else DEFAULT_UNKNOWN_UNIT_PRICE_CNY
+        if cat_part is not None:
+            total_part_qty = max(1, counts_by_lcsc.get(lcsc, 1) * board_qty)
+            unit_price = cat_part.unit_price_for_qty(total_part_qty)
+        else:
+            unit_price = DEFAULT_UNKNOWN_UNIT_PRICE_CNY
         comp_cost += unit_price * board_qty
 
     smt_feeder_fee = round(len(unique_extended) * feeder_fee_per_extended_cny, 2)

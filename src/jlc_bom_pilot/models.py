@@ -141,8 +141,28 @@ class CatalogPart:
     stock: int = 10000
     unit_price_cny: float = 0.05
     status: str = "active"  # active | low_stock | out_of_stock | obsolete
-    source: str = "builtin_snapshot"  # live_lceda_cli | builtin_snapshot
+    source: str = "builtin_snapshot"  # live_lceda_cli | live_jlcsearch | builtin_snapshot
+    price_tiers: list[dict[str, Any]] = field(default_factory=list)
+    price_source: str = "builtin_snapshot"  # live_jlcsearch | live_lcsc_api | cached_24h | builtin_snapshot
+    price_checked_at: str = ""
     raw_attributes: dict[str, Any] = field(default_factory=dict)
+
+    def unit_price_for_qty(self, total_qty: int) -> float:
+        """Return applicable volume-break unit price (CNY) for `total_qty` pieces."""
+        if not self.price_tiers:
+            return float(self.unit_price_cny)
+        qty = max(1, int(total_qty))
+        ordered = sorted(self.price_tiers, key=lambda r: int(r.get("min_qty", 1)))
+        chosen = ordered[0]
+        for tier in ordered:
+            if int(tier.get("min_qty", 1)) <= qty:
+                chosen = tier
+            else:
+                break
+        try:
+            return float(chosen["unit_price_cny"])
+        except (KeyError, ValueError, TypeError):
+            return float(self.unit_price_cny)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -173,6 +193,7 @@ class ReplacementProposal:
     original_class: str
     original_package: str
     original_value: str
+    doc_uuid: str = ""
     target_part: CatalogPart | None = None
     reason: str = ""
     safety: SafetyCheckResult = field(default_factory=lambda: SafetyCheckResult(passed=True))
@@ -254,6 +275,7 @@ class OptimizationResult:
     risks_detected: list[dict[str, Any]] = field(default_factory=list)
     verification: VerificationReport | None = None
     trace: list[dict[str, Any]] = field(default_factory=list)
+    pricing_summary: dict[str, Any] = field(default_factory=dict)
     duration_ms: int = 0
 
     def to_dict(self) -> dict[str, Any]:

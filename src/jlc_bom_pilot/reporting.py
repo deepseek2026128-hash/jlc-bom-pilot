@@ -98,7 +98,8 @@ def export_jlc_smt_bom_csv(
             )
             rows_written += 1
 
-    return {"output_path": str(out.resolve()), "bom_groups": rows_written, "total_components": len(components)}
+    bom_total = sum(len(items) for items in grouped.values())
+    return {"output_path": str(out.resolve()), "bom_groups": rows_written, "total_components": bom_total}
 
 
 def render_html_dashboard(
@@ -162,12 +163,15 @@ def render_html_dashboard(
 
     table_rows: list[str] = []
     for p in result.proposals:
-        tgt = (
-            f"<code>{html.escape(p.target_part.lcsc_part)}</code> "
-            f"<span class='sub'>{html.escape(p.target_part.jlc_part_class)}</span>"
-            if p.target_part
-            else "—"
-        )
+        if p.target_part:
+            t = p.target_part
+            stock_info = f"库存 {t.stock:,} · ¥{t.unit_price_cny:.4f}"
+            tgt = (
+                f"<code>{html.escape(t.lcsc_part)}</code> "
+                f"<span class='sub'>{html.escape(t.jlc_part_class)} | {html.escape(stock_info)}</span>"
+            )
+        else:
+            tgt = "—"
         act_cls = {
             "replace": "ok",
             "consolidate": "purple",
@@ -210,6 +214,7 @@ def render_html_dashboard(
         </section>
         """
 
+    pricing_src = (result.pricing_summary or {}).get("source", "builtin_snapshot")
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -265,7 +270,7 @@ def render_html_dashboard(
   <header>
     <div>
       <h1>JLC-BOM-Pilot 供应链优化可视化报告</h1>
-      <div class="sub">工程：{html.escape(result.project_dir)} | 引擎：{html.escape(result.provider)} ({html.escape(result.model)}) | 模式：{html.escape(result.mode)}</div>
+      <div class="sub">工程：{html.escape(result.project_dir)} | 引擎：{html.escape(result.provider)} ({html.escape(result.model)}) | 模式：{html.escape(result.mode)} | 价格库存源：{html.escape(str(pricing_src))}</div>
     </div>
     <span class="tag">#嘉立创EDA AI生态热身赛 · AI Agent 赛道</span>
   </header>
