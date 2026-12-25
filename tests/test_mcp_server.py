@@ -20,7 +20,15 @@ class TestMcpServer(unittest.TestCase):
         tool_names = {t["name"] for t in list_resp["result"]["tools"]}
         self.assertEqual(
             tool_names,
-            {"jlc_bom_inspect", "jlc_bom_audit", "jlc_bom_optimize", "jlc_bom_verify", "jlc_catalog_search"},
+            {
+                "jlc_bom_inspect",
+                "jlc_bom_audit",
+                "jlc_bom_optimize",
+                "jlc_bom_verify",
+                "jlc_catalog_search",
+                "jlc_bom_export_csv",
+                "jlc_bom_rollback",
+            },
         )
 
     def test_mcp_tool_audit_and_dry_run_optimize(self) -> None:

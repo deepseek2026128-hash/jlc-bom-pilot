@@ -166,6 +166,90 @@ return {
 """
         return self.invoke_js(session_id, js, timeout_ms=30000)
 
+    def read_active_schematic_components(self, session_id: str) -> dict[str, Any]:
+        """Read all placed BOM components & pin nets directly from the active EasyEDA Pro schematic."""
+        js = """
+const proj = await eda.dmt_Project.getCurrentProjectInfo();
+if (!proj) return { hasProject: false, components: [] };
+await eda.dmt_Project.waitForReady();
+const schematics = (await eda.dmt_Schematic.getAllSchematicsInfo()) || [];
+const pageInfo = await eda.dmt_Schematic.getCurrentSchematicPageInfo().catch(() => null);
+const schInfo = await eda.dmt_Schematic.getCurrentSchematicInfo().catch(() => null);
+const rawComps = (await eda.sch_PrimitiveComponent.getAll('part')) || [];
+const out = [];
+for (const c of rawComps) {
+  try {
+    const addBom = c.getState_AddIntoBom ? c.getState_AddIntoBom() : true;
+    if (addBom === false) continue;
+    const designator = c.getState_Designator ? String(c.getState_Designator() || '') : '';
+    if (!designator || designator.startsWith('#')) continue;
+    const other = (c.getState_OtherProperty ? c.getState_OtherProperty() : {}) || {};
+    const pins = c.getAllPins ? (await c.getAllPins().catch(() => [])) : [];
+    const nets = [];
+    for (const p of (pins || [])) {
+      const n = p.getState_Net ? p.getState_Net() : '';
+      if (n) nets.push(String(n));
+    }
+    const fpObj = c.getState_Footprint ? c.getState_Footprint() : null;
+    out.push({
+      primitiveId: c.getState_PrimitiveId ? String(c.getState_PrimitiveId()) : '',
+      uniqueId: c.getState_UniqueId ? String(c.getState_UniqueId() || '') : '',
+      designator,
+      name: c.getState_Name ? String(c.getState_Name() || '') : '',
+      manufacturer: c.getState_Manufacturer ? String(c.getState_Manufacturer() || '') : String(other['Manufacturer'] || ''),
+      manufacturerPart: c.getState_ManufacturerId ? String(c.getState_ManufacturerId() || '') : String(other['Manufacturer Part'] || ''),
+      lcscPart: c.getState_SupplierId ? String(c.getState_SupplierId() || '') : String(other['Supplier Part'] || ''),
+      footprintName: fpObj && fpObj.name ? String(fpObj.name) : String(other['Supplier Footprint'] || ''),
+      x: c.getState_X ? Number(c.getState_X() || 0) : 0,
+      y: c.getState_Y ? Number(c.getState_Y() || 0) : 0,
+      rotation: c.getState_Rotation ? Number(c.getState_Rotation() || 0) : 0,
+      nets: Array.from(new Set(nets)),
+      otherProperty: other,
+    });
+  } catch (e) {}
+}
+return {
+  hasProject: true,
+  projectUuid: proj.uuid,
+  projectName: proj.friendlyName || proj.name || '',
+  schematicUuid: schInfo?.uuid || schematics[0]?.uuid || '',
+  schematicName: schInfo?.name || schematics[0]?.name || 'Schematic1',
+  pageName: pageInfo?.name || schematics[0]?.page?.[0]?.name || 'P1',
+  components: out,
+};
+"""
+        return self.invoke_js(session_id, js, timeout_ms=45000)
+
+    def sync_pcb_and_drc(self, session_id: str, schematic_uuid: str | None = None) -> dict[str, Any]:
+        """Import schematic changes into PCB (non-interactive force=true) and run PCB DRC checkDetailed."""
+        js = """
+const { schematicUuid } = __CLI__.args;
+const pcbs = (await eda.dmt_Pcb.getAllPcbsInfo()) || [];
+if (!pcbs.length) {
+  return { hasPcb: false, message: 'No PCB document found in current project' };
+}
+const pcb = pcbs[0];
+const tabId = await eda.dmt_EditorControl.openDocument(pcb.uuid);
+if (!tabId || !(await eda.dmt_EditorControl.waitForDocumentReady(tabId))) {
+  throw new Error('Failed to open PCB document');
+}
+await eda.dmt_EditorControl.activateDocument(tabId);
+const imported = await eda.pcb_Document.importChanges(schematicUuid || undefined, true);
+let drc = null;
+try {
+  drc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+} catch (err) {
+  drc = { error: String(err?.message || err) };
+}
+return { hasPcb: true, pcbUuid: pcb.uuid, pcbName: pcb.name, imported, drc };
+"""
+        return self.invoke_js(
+            session_id,
+            js,
+            args_obj={"schematicUuid": schematic_uuid},
+            timeout_ms=60000,
+        )
+
     def apply_replacements_in_session(
         self,
         session_id: str,

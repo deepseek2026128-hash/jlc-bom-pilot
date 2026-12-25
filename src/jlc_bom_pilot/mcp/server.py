@@ -14,7 +14,9 @@ from jlc_bom_pilot import __version__
 from jlc_bom_pilot.agent.optimizer import BomOptimizationAgent, render_markdown_report
 from jlc_bom_pilot.eda.client import EasyEdaCliClient
 from jlc_bom_pilot.eprj3.parser import parse_eprj3_project
+from jlc_bom_pilot.eprj3.patcher import rollback_backup
 from jlc_bom_pilot.eprj3.validator import verify_project_after_patch
+from jlc_bom_pilot.reporting import export_jlc_smt_bom_csv
 from jlc_bom_pilot.supply_chain.catalog import PartCatalog
 
 MCP_TOOLS: list[dict[str, Any]] = [
@@ -82,6 +84,30 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["query"],
         },
     },
+    {
+        "name": "jlc_bom_export_csv",
+        "description": "Export a JLCPCB SMT ready grouped BOM CSV (Comment, Designator, Footprint, LCSC Part #) from an .eprj3 project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_dir": {"type": "string"},
+                "output_path": {"type": "string"},
+            },
+            "required": ["project_dir", "output_path"],
+        },
+    },
+    {
+        "name": "jlc_bom_rollback",
+        "description": "Restore an .eprj3 project byte-for-byte from its latest backup snapshot.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_dir": {"type": "string"},
+                "backup_id": {"type": "string"},
+            },
+            "required": ["project_dir"],
+        },
+    },
 ]
 
 
@@ -136,6 +162,22 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             if all(tok in hay or (tok == "基础" and "basic" in hay) for tok in ql):
                 matched.append(p.to_dict())
         return {"source": "builtin_snapshot", "count": len(matched[:limit]), "parts": matched[:limit]}
+
+    if name == "jlc_bom_export_csv":
+        parsed = parse_eprj3_project(arguments["project_dir"])
+        return export_jlc_smt_bom_csv(parsed.components, arguments["output_path"])
+
+    if name == "jlc_bom_rollback":
+        from pathlib import Path
+
+        root = Path(arguments["project_dir"]).resolve()
+        broot = root / ".jlc_bom_pilot_backup"
+        snaps = sorted([p for p in broot.iterdir() if p.is_dir()], reverse=True) if broot.exists() else []
+        if not snaps:
+            raise ValueError(f"No backups available under {broot}")
+        target = (broot / arguments["backup_id"]) if arguments.get("backup_id") else snaps[0]
+        restored = rollback_backup(root, target)
+        return {"ok": True, "backup_used": target.name, "restored_files": restored}
 
     raise ValueError(f"Unknown MCP tool: {name}")
 

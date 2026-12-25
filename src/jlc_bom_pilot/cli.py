@@ -8,12 +8,18 @@ import sys
 from pathlib import Path
 
 from jlc_bom_pilot import __version__
-from jlc_bom_pilot.agent.optimizer import BomOptimizationAgent, render_markdown_report
+from jlc_bom_pilot.agent.optimizer import BomOptimizationAgent, _simulate_post_components, render_markdown_report
 from jlc_bom_pilot.eda.client import EasyEdaCliClient
 from jlc_bom_pilot.eprj3.parser import parse_eprj3_project
+from jlc_bom_pilot.eprj3.patcher import rollback_backup
 from jlc_bom_pilot.eprj3.validator import verify_project_after_patch
 from jlc_bom_pilot.llm.providers import list_configured_providers
 from jlc_bom_pilot.mcp.server import serve_stdio
+from jlc_bom_pilot.reporting import (
+    compute_volume_cost_curve,
+    export_jlc_smt_bom_csv,
+    render_html_dashboard,
+)
 from jlc_bom_pilot.supply_chain.catalog import PartCatalog
 
 
@@ -87,6 +93,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
 
 
 def cmd_optimize(args: argparse.Namespace) -> int:
+    before_parsed = parse_eprj3_project(args.project_dir)
     agent = BomOptimizationAgent(
         provider=args.provider,
         model=args.model,
@@ -98,16 +105,87 @@ def cmd_optimize(args: argparse.Namespace) -> int:
         apply=args.apply,
         verify_with_eda=not args.no_eda_verify,
     )
+    post_components = _simulate_post_components(before_parsed.components, res.proposals)
+    volume_curve = compute_volume_cost_curve(
+        before_parsed.components,
+        post_components,
+        agent.catalog.parts_by_lcsc,
+    )
     md = render_markdown_report(res)
     if args.output_report:
         Path(args.output_report).write_text(md, encoding="utf-8")
+    if args.output_html:
+        Path(args.output_html).write_text(render_html_dashboard(res, volume_curve), encoding="utf-8")
+    if args.export_bom:
+        export_jlc_smt_bom_csv(post_components, args.export_bom)
+    if args.json:
+        payload = res.to_dict()
+        payload["volume_cost_curve"] = volume_curve
+        _print_json(payload)
+    else:
+        print(md)
+        if args.output_html:
+            print(f"[HTML 可视化报告已生成] {Path(args.output_html).resolve()}")
+        if args.export_bom:
+            print(f"[嘉立创 SMT 标准 BOM CSV 已导出] {Path(args.export_bom).resolve()}")
+
+    if args.apply and res.verification and not res.verification.passed:
+        return 2
+    return 0
+
+
+def cmd_live_optimize(args: argparse.Namespace) -> int:
+    agent = BomOptimizationAgent(
+        provider=args.provider,
+        model=args.model,
+        use_live_eda=True,
+    )
+    res = agent.optimize_live_session(
+        session_id=args.session,
+        board_qty=args.qty,
+        apply=args.apply,
+        sync_pcb=args.sync_pcb,
+    )
+    md = render_markdown_report(res)
+    if args.output_report:
+        Path(args.output_report).write_text(md, encoding="utf-8")
+    if args.output_html:
+        Path(args.output_html).write_text(render_html_dashboard(res), encoding="utf-8")
     if args.json:
         _print_json(res.to_dict())
     else:
         print(md)
-
     if args.apply and res.verification and not res.verification.passed:
         return 2
+    return 0
+
+
+def cmd_export_bom(args: argparse.Namespace) -> int:
+    parsed = parse_eprj3_project(args.project_dir)
+    info = export_jlc_smt_bom_csv(parsed.components, args.out)
+    _print_json(info)
+    return 0
+
+
+def cmd_rollback(args: argparse.Namespace) -> int:
+    root = Path(args.project_dir).resolve()
+    backup_root = root / ".jlc_bom_pilot_backup"
+    if not backup_root.exists():
+        _print_json({"ok": False, "error": f"No backups found under {backup_root}"})
+        return 1
+    snaps = sorted([p for p in backup_root.iterdir() if p.is_dir()], reverse=True)
+    if args.list:
+        _print_json({"ok": True, "backups": [p.name for p in snaps]})
+        return 0
+    if not snaps:
+        _print_json({"ok": False, "error": "Backup directory is empty"})
+        return 1
+    target = (backup_root / args.backup_id) if args.backup_id else snaps[0]
+    if not target.exists():
+        _print_json({"ok": False, "error": f"Backup '{args.backup_id}' not found"})
+        return 1
+    restored = rollback_backup(root, target)
+    _print_json({"ok": True, "backup_used": target.name, "restored_files": restored})
     return 0
 
 
@@ -181,8 +259,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_opt.add_argument("--apply", action="store_true", help="将通过安全门禁的优化写回 .eprj3 并执行双重校验（失败自动回滚）")
     p_opt.add_argument("--no-eda-verify", action="store_true", help="跳过 lceda-pro format validate（仅跑内置 V3 校验）")
     p_opt.add_argument("--output-report", default=None, help="将 Markdown 优化报告写入指定文件路径")
+    p_opt.add_argument("--output-html", default=None, help="生成交互式单文件 HTML 可视化仪表盘报告")
+    p_opt.add_argument("--export-bom", default=None, help="导出优化后的嘉立创 SMT 标准 BOM CSV")
     p_opt.add_argument("--json", action="store_true")
     p_opt.set_defaults(func=cmd_optimize)
+
+    p_lopt = sub.add_parser("live-optimize", help="直接连接已打开的嘉立创EDA专业版会话执行实时 BOM 优化、两段式替换与 DRC/PCB 同步")
+    p_lopt.add_argument("--session", default=None, help="指定会话 ID（留空自动连接当前已登录的用户窗口）")
+    p_lopt.add_argument("--qty", type=int, default=5)
+    p_lopt.add_argument("--provider", default="deterministic")
+    p_lopt.add_argument("--model", default=None)
+    p_lopt.add_argument("--apply", action="store_true", help="在当前打开的嘉立创EDA工程中执行两段式替换并运行原理图 DRC")
+    p_lopt.add_argument("--sync-pcb", action="store_true", help="替换后自动同步原理图变更到 PCB 并执行 PCB DRC")
+    p_lopt.add_argument("--output-report", default=None)
+    p_lopt.add_argument("--output-html", default=None)
+    p_lopt.add_argument("--json", action="store_true")
+    p_lopt.set_defaults(func=cmd_live_optimize)
+
+    p_exp = sub.add_parser("export-bom", help="导出嘉立创 SMT 标准分组 BOM CSV（Excel UTF-8-SIG 兼容）")
+    p_exp.add_argument("project_dir")
+    p_exp.add_argument("--out", required=True, help="输出 CSV 路径")
+    p_exp.set_defaults(func=cmd_export_bom)
+
+    p_rb = sub.add_parser("rollback", help="查看或一键回滚 .eprj3 优化前的备份快照")
+    p_rb.add_argument("project_dir")
+    p_rb.add_argument("--list", action="store_true", help="列出可用快照")
+    p_rb.add_argument("--backup-id", default=None, help="指定回滚快照时间戳（默认回滚最新快照）")
+    p_rb.set_defaults(func=cmd_rollback)
 
     p_ver = sub.add_parser("verify", help="验证 .eprj3 工程 V3 格式与 lceda-pro format validate")
     p_ver.add_argument("project_dir")

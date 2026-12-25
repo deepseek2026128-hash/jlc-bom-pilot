@@ -17,7 +17,12 @@ from pathlib import Path
 from typing import Any
 
 from jlc_bom_pilot.eda.client import EasyEdaCliClient
-from jlc_bom_pilot.eprj3.parser import ParsedProject, parse_eprj3_project
+from jlc_bom_pilot.eprj3.parser import (
+    ParsedProject,
+    classify_component,
+    infer_voltage_from_net_name,
+    parse_eprj3_project,
+)
 from jlc_bom_pilot.eprj3.patcher import apply_proposals_to_eprj3, rollback_backup
 from jlc_bom_pilot.eprj3.validator import verify_project_after_patch
 from jlc_bom_pilot.llm.prompts import SYSTEM_PROMPT, build_correction_prompt, build_planning_prompt
@@ -28,6 +33,8 @@ from jlc_bom_pilot.models import (
     OptimizationResult,
     ReplacementProposal,
     SafetyCheckResult,
+    ValidationCheck,
+    VerificationReport,
 )
 from jlc_bom_pilot.supply_chain.catalog import PartCatalog
 from jlc_bom_pilot.supply_chain.cost_model import (
@@ -297,6 +304,226 @@ class BomOptimizationAgent:
         return OptimizationResult(
             project_dir=parsed.project_dir,
             mode="live_lceda" if self.use_live_eda else "offline_deterministic_catalog",
+            provider=self.llm.provider,
+            model=self.llm.model,
+            applied=actually_applied,
+            cost_before=cost_before,
+            cost_after=cost_after,
+            savings_cny=round(cost_before.total_estimated_cny - cost_after.total_estimated_cny, 2),
+            feeder_fee_saved_cny=round(cost_before.smt_feeder_fee_cny - cost_after.smt_feeder_fee_cny, 2),
+            basic_coverage_delta_pct=round(cost_after.basic_coverage_pct - cost_before.basic_coverage_pct, 2),
+            proposals=proposals,
+            risks_detected=risks,
+            verification=verification,
+            trace=trace,
+            duration_ms=duration_ms,
+        )
+
+    def optimize_live_session(
+        self,
+        session_id: str | None = None,
+        board_qty: int = 5,
+        apply: bool = False,
+        sync_pcb: bool = False,
+    ) -> OptimizationResult:
+        """Run full BOM optimization directly against a live open EasyEDA Pro GUI session."""
+        t0 = time.perf_counter()
+        trace: list[dict[str, Any]] = []
+        sid = session_id or self.eda_client.find_alive_user_session()
+        if not sid:
+            raise RuntimeError("未检测到已打开的嘉立创EDA专业版会话，请先打开客户端并加载目标工程。")
+
+        live_raw = self.eda_client.read_active_schematic_components(sid)
+        if not live_raw.get("ok") or not live_raw.get("value", {}).get("hasProject"):
+            raise RuntimeError(f"无法读取当前打开的工程原理图：{live_raw}")
+
+        v = live_raw["value"]
+        project_uuid = str(v["projectUuid"])
+        project_name = str(v.get("projectName") or project_uuid)
+        sch_uuid = str(v.get("schematicUuid") or "")
+        sch_name = str(v.get("schematicName") or "Schematic1")
+        page_name = str(v.get("pageName") or "P1")
+
+        components: list[BomComponent] = []
+        all_nets: set[str] = set()
+        for item in v.get("components", []):
+            other = {str(k): str(val) for k, val in (item.get("otherProperty") or {}).items() if val is not None}
+            nets = sorted(set(item.get("nets") or []))
+            all_nets.update(nets)
+            volts = [vv for n in nets if (vv := infer_voltage_from_net_name(n)) is not None]
+            inferred_rail = max(volts) if volts else None
+            val_str = other.get("Value") or item.get("name") or ""
+            desc = other.get("Description", "")
+            pkg = other.get("Supplier Footprint") or item.get("footprintName") or ""
+            lcsc = item.get("lcscPart") or other.get("Supplier Part", "")
+            cat = classify_component(item["designator"], val_str, desc, other)
+            components.append(
+                BomComponent(
+                    primitive_id=item["primitiveId"],
+                    unique_id=item["uniqueId"] or item["primitiveId"],
+                    designator=item["designator"],
+                    sheet_path=f"live://{project_name}/{sch_name}/{page_name}",
+                    doc_uuid=sch_uuid,
+                    name=item.get("name") or val_str,
+                    value=val_str,
+                    package=pkg,
+                    footprint_name=item.get("footprintName") or pkg,
+                    lcsc_part=lcsc,
+                    manufacturer=item.get("manufacturer") or other.get("Manufacturer", ""),
+                    manufacturer_part=item.get("manufacturerPart") or other.get("Manufacturer Part", ""),
+                    jlc_part_class=other.get("JLCPCB Part Class") or "Unknown",
+                    description=desc,
+                    datasheet=other.get("Datasheet", ""),
+                    x=float(item.get("x", 0.0)),
+                    y=float(item.get("y", 0.0)),
+                    rotation=float(item.get("rotation", 0.0)),
+                    connected_nets=nets,
+                    inferred_rail_voltage=inferred_rail,
+                    tolerance=other.get("Tolerance", ""),
+                    voltage_rating=other.get("Voltage Rating") or other.get("Voltage-Supply(Max)", ""),
+                    power_rating=other.get("Power(Watts)", ""),
+                    dielectric=other.get("Temperature Coefficient", ""),
+                    output_voltage=other.get("Output Voltage", ""),
+                    output_current=other.get("Output Current", ""),
+                    dropout_voltage=other.get("Voltage Dropout", ""),
+                    input_voltage_max=other.get("Voltage - Supply", ""),
+                    component_category=cat,
+                    raw_attrs=other,
+                )
+            )
+
+        parsed_live = ParsedProject(
+            project_dir=f"live://{project_name}",
+            project_name=project_name,
+            components=components,
+            nets=all_nets,
+        )
+        trace.append({"step": "read_live_session", "session_id": sid, "project": project_name, "components": len(components)})
+
+        self.catalog.use_live = True
+        enrich_info = self.catalog.enrich_for_components(components)
+        trace.append({"step": "live_catalog_enrich", **enrich_info})
+
+        cost_before = compute_cost_breakdown(
+            components, self.catalog.parts_by_lcsc, board_qty=board_qty, feeder_fee_per_extended_cny=self.feeder_fee_cny
+        )
+        risks = _detect_risks(components, self.catalog)
+        consolidations = find_consolidation_groups(components)
+        redundant_designators = {d for g in consolidations for d in g["designators"]}
+
+        eval_items: list[tuple[BomComponent, list[CatalogPart]]] = []
+        proposals: list[ReplacementProposal] = []
+        for comp in components:
+            cur_part = self.catalog.get(comp.lcsc_part)
+            if not _needs_optimization(comp, cur_part, redundant_designators):
+                proposals.append(
+                    ReplacementProposal(
+                        designator=comp.designator,
+                        unique_id=comp.unique_id,
+                        primitive_id=comp.primitive_id,
+                        action="keep",
+                        original_lcsc=comp.lcsc_part,
+                        original_class=cur_part.jlc_part_class if cur_part else comp.jlc_part_class,
+                        original_package=normalize_package(comp.package or comp.footprint_name),
+                        original_value=comp.value,
+                        reason="已是立创基础库现货器件，保持原选型。",
+                        safety=SafetyCheckResult(passed=True, checked_rules=["SKIP_ALREADY_BASIC"]),
+                        llm_provider=self.llm.provider,
+                        llm_model=self.llm.model,
+                    )
+                )
+            else:
+                eval_items.append((comp, self.catalog.find_candidates(comp, max_results=6)))
+
+        proposals.extend(
+            self._plan_with_safety_gate(parsed_live, board_qty, eval_items, redundant_designators, trace)
+        )
+        proposals.sort(key=lambda p: p.designator)
+
+        post_components = _simulate_post_components(components, proposals)
+        cost_after = compute_cost_breakdown(
+            post_components, self.catalog.parts_by_lcsc, board_qty=board_qty, feeder_fee_per_extended_cny=self.feeder_fee_cny
+        )
+
+        verification = None
+        actually_applied = False
+        if apply:
+            actionable = [
+                p
+                for p in proposals
+                if p.action in {"replace", "consolidate"} and p.target_part is not None and p.safety.passed
+            ]
+            rep_payload = [
+                {
+                    "designator": p.designator,
+                    "libraryUuid": p.target_part.library_uuid,
+                    "targetName": p.target_part.display_title or p.target_part.manufacturer_part,
+                    "updatedProperties": {
+                        "Supplier": "LCSC",
+                        "Supplier Part": p.target_part.lcsc_part,
+                        "Manufacturer": p.target_part.manufacturer,
+                        "Manufacturer Part": p.target_part.manufacturer_part or p.target_part.display_title,
+                        "JLCPCB Part Class": p.target_part.jlc_part_class,
+                        "Value": p.target_part.value,
+                        "Tolerance": p.target_part.tolerance,
+                        "Voltage Rating": p.target_part.voltage_rating,
+                        "Temperature Coefficient": p.target_part.dielectric,
+                        "Datasheet": p.target_part.datasheet,
+                        "Description": p.target_part.description,
+                    },
+                }
+                for p in actionable
+                if p.target_part is not None
+            ]
+            live_apply = self.eda_client.apply_replacements_in_session(
+                session_id=sid,
+                project_id=project_uuid,
+                schematic_name=sch_name,
+                page_name=page_name,
+                replacements=rep_payload,
+                run_drc=True,
+            )
+            checks: list[ValidationCheck] = []
+            if live_apply.get("ok"):
+                val = live_apply["value"]
+                all_uid_ok = all(r.get("ok") and r.get("uniqueIdConserved") for r in val.get("results", []))
+                checks.append(
+                    ValidationCheck(
+                        name="live_session_two_stage_replace",
+                        passed=all_uid_ok and val.get("appliedCount") == len(rep_payload),
+                        details=val,
+                    )
+                )
+                drc_info = val.get("drc") or {}
+                checks.append(
+                    ValidationCheck(
+                        name="live_schematic_drc",
+                        passed=int(drc_info.get("errorCount", 0)) == 0,
+                        warnings=[f"Schematic DRC warnings: {drc_info.get('warningCount', 0)}"]
+                        if drc_info.get("warningCount", 0)
+                        else [],
+                        details=drc_info,
+                    )
+                )
+                if sync_pcb:
+                    pcb_res = self.eda_client.sync_pcb_and_drc(sid, schematic_uuid=sch_uuid)
+                    pcb_ok = bool(pcb_res.get("ok"))
+                    checks.append(ValidationCheck(name="live_pcb_sync_and_drc", passed=pcb_ok, details=pcb_res))
+                actually_applied = all(c.passed for c in checks)
+            else:
+                checks.append(
+                    ValidationCheck(
+                        name="live_session_two_stage_replace",
+                        passed=False,
+                        errors=[str(live_apply.get("error", live_apply))],
+                    )
+                )
+            verification = VerificationReport(passed=all(c.passed for c in checks), checks=checks)
+
+        duration_ms = int((time.perf_counter() - t0) * 1000)
+        return OptimizationResult(
+            project_dir=f"live://{project_name}",
+            mode="live_gui_session",
             provider=self.llm.provider,
             model=self.llm.model,
             applied=actually_applied,
