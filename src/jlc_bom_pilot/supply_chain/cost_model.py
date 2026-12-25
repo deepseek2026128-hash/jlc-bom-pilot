@@ -1,0 +1,106 @@
+"""JLCPCB / 嘉立创 SMT cost accounting engine (Basic vs Extended feeder fees + component cost)."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+
+from jlc_bom_pilot.models import BomComponent, CatalogPart, CostBreakdown
+from jlc_bom_pilot.supply_chain.electrical_rules import is_fake_or_invalid_lcsc
+
+DEFAULT_EXTENDED_FEEDER_FEE_CNY = 20.0  # 嘉立创国内 SMT 扩展库换料费基准 (¥20/种)
+DEFAULT_UNKNOWN_UNIT_PRICE_CNY = 0.20
+
+
+def is_basic_class(part_class: str) -> bool:
+    c = (part_class or "").strip().lower()
+    return c in {"basic part", "basic", "standard", "基础库"}
+
+
+def compute_cost_breakdown(
+    components: list[BomComponent],
+    catalog_by_lcsc: dict[str, CatalogPart],
+    board_qty: int = 5,
+    feeder_fee_per_extended_cny: float = DEFAULT_EXTENDED_FEEDER_FEE_CNY,
+) -> CostBreakdown:
+    """Compute quantified SMT feeder fee, component BOM cost, Basic coverage, and stock risks."""
+    total = len(components)
+    basic_lines = 0
+    extended_lines = 0
+    unknown_or_fake = 0
+    out_of_stock = 0
+    comp_cost = 0.0
+
+    unique_basic: set[str] = set()
+    unique_extended: set[str] = set()
+    unique_all: set[str] = set()
+
+    for comp in components:
+        lcsc = (comp.lcsc_part or "").strip().upper()
+        cat_part = catalog_by_lcsc.get(lcsc)
+        part_class = cat_part.jlc_part_class if cat_part else comp.jlc_part_class
+
+        part_key = lcsc if lcsc else f"UNLINKED:{comp.designator}"
+        unique_all.add(part_key)
+
+        if is_fake_or_invalid_lcsc(lcsc):
+            unknown_or_fake += 1
+            extended_lines += 1
+            unique_extended.add(part_key)
+        elif is_basic_class(part_class):
+            basic_lines += 1
+            unique_basic.add(part_key)
+        else:
+            extended_lines += 1
+            unique_extended.add(part_key)
+
+        if cat_part and (cat_part.stock <= 0 or cat_part.status in {"out_of_stock", "obsolete"}):
+            out_of_stock += 1
+
+        unit_price = cat_part.unit_price_cny if cat_part else DEFAULT_UNKNOWN_UNIT_PRICE_CNY
+        comp_cost += unit_price * board_qty
+
+    smt_feeder_fee = round(len(unique_extended) * feeder_fee_per_extended_cny, 2)
+    comp_cost = round(comp_cost, 2)
+    total_est = round(smt_feeder_fee + comp_cost, 2)
+    coverage = round((basic_lines / total * 100.0) if total > 0 else 0.0, 2)
+
+    return CostBreakdown(
+        board_qty=board_qty,
+        total_bom_components=total,
+        unique_part_count=len(unique_all),
+        basic_component_count=basic_lines,
+        extended_component_count=extended_lines,
+        unknown_or_fake_count=unknown_or_fake,
+        out_of_stock_count=out_of_stock,
+        basic_coverage_pct=coverage,
+        unique_basic_count=len(unique_basic),
+        unique_extended_count=len(unique_extended),
+        feeder_fee_per_extended_cny=feeder_fee_per_extended_cny,
+        smt_feeder_fee_cny=smt_feeder_fee,
+        component_cost_cny=comp_cost,
+        total_estimated_cny=total_est,
+    )
+
+
+def find_consolidation_groups(components: list[BomComponent]) -> list[dict[str, object]]:
+    """Identify redundant BOM lines with identical `(category, value, package)` but different LCSC codes."""
+    groups: dict[tuple[str, str, str], list[BomComponent]] = defaultdict(list)
+    for c in components:
+        if c.component_category in {"resistor", "capacitor", "ldo", "diode", "mosfet"}:
+            key = (c.component_category, (c.value or "").strip().lower(), (c.package or "").strip().upper())
+            groups[key].append(c)
+
+    redundant: list[dict[str, object]] = []
+    for (cat, val, pkg), items in groups.items():
+        lcsc_set = sorted({(i.lcsc_part or "").upper() for i in items if i.lcsc_part})
+        if len(lcsc_set) > 1:
+            redundant.append(
+                {
+                    "category": cat,
+                    "value": val,
+                    "package": pkg,
+                    "distinct_lcsc_codes": lcsc_set,
+                    "designators": [i.designator for i in items],
+                }
+            )
+    return redundant

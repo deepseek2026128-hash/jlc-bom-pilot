@@ -1,0 +1,187 @@
+"""Bridge to the official EasyEDA Pro desktop client CLI (`lceda-pro` / `easyeda-pro`).
+
+Follows `cli-for-ai.md` guidelines:
+- Uses subprocess stdout capture (works reliably on Windows GUI subsystem binaries).
+- Parses uniform JSON response envelopes (`{"ok": true, "value": ...}`).
+- Always closes headless sessions cleanly after use.
+- Supports `doctor`, `format validate`, `batchSearchDevices`, `getByLcscIds`,
+  and session-based `sch_SourcePrimitiveComponent.replace` + `sch_Drc.check`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+
+class EasyEdaCliClient:
+    """Wrapper around `lceda-pro` / `easyeda-pro` v4.1.70+ CLI."""
+
+    def __init__(self, executable: str | None = None, timeout_sec: int = 45) -> None:
+        self.executable = executable or self._discover_executable()
+        self.timeout_sec = timeout_sec
+
+    @staticmethod
+    def _discover_executable() -> str | None:
+        env_bin = os.environ.get("LCEDA_PRO_BIN", "").strip()
+        if env_bin and Path(env_bin).exists():
+            return env_bin
+        for name in ("lceda-pro", "easyeda-pro"):
+            found = shutil.which(name)
+            if found:
+                return found
+        # Common Windows installation fallback
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        if local_app:
+            for candidate in (
+                Path(local_app) / "Programs" / "lceda-pro" / "lceda-pro.exe",
+                Path(local_app) / "Programs" / "easyeda-pro" / "easyeda-pro.exe",
+            ):
+                if candidate.exists():
+                    return str(candidate)
+        return None
+
+    def is_available(self) -> bool:
+        return bool(self.executable)
+
+    def _run_cli(self, args: list[str], timeout_sec: int | None = None) -> dict[str, Any]:
+        if not self.executable:
+            return {
+                "ok": False,
+                "error": {"code": "CLI_NOT_FOUND", "message": "lceda-pro / easyeda-pro not found in PATH"},
+            }
+        cmd = [self.executable, *args]
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_sec or self.timeout_sec,
+            )
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": {"code": "TIMEOUT", "message": f"CLI timed out: {' '.join(args)}"}}
+        except OSError as exc:
+            return {"ok": False, "error": {"code": "OS_ERROR", "message": str(exc)}}
+
+        combined = (proc.stdout or "").strip()
+        if not combined:
+            combined = (proc.stderr or "").strip()
+
+        # Extract the first valid JSON envelope line (CLI may print warnings before/after)
+        for line in combined.splitlines():
+            line = line.strip()
+            if line.startswith("{") and line.endswith("}"):
+                try:
+                    return json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+
+        return {
+            "ok": False,
+            "error": {
+                "code": "INVALID_JSON",
+                "message": f"Non-JSON CLI response (rc={proc.returncode}): {combined[:300]}",
+            },
+        }
+
+    def doctor(self) -> dict[str, Any]:
+        """Probe the EasyEDA Pro local bridge and report version & status."""
+        return self._run_cli(["doctor"], timeout_sec=15)
+
+    def format_validate(self, file_path: str | Path, lenient: bool = False) -> dict[str, Any]:
+        """Run official `lceda-pro format validate` on a .esch2 / .epcb2 / .epan2 file."""
+        fpath = str(Path(file_path).resolve()).replace("\\", "/")
+        args = ["format", "validate", "--file", fpath]
+        if lenient:
+            args.extend(["--lenient", "true"])
+        return self._run_cli(args, timeout_sec=30)
+
+    def open_session(
+        self,
+        project_path: str | Path | None = None,
+        headless: bool = True,
+        mode: str = "half_offline",
+    ) -> dict[str, Any]:
+        """Open a bare editor or project session and return the JSON response with `sessionId`."""
+        args = ["open", "--mode", mode]
+        if headless:
+            args.append("--headless")
+        else:
+            args.append("--no-headless")
+        if project_path is not None:
+            args.extend(["--path", str(Path(project_path).resolve()).replace("\\", "/")])
+        return self._run_cli(args, timeout_sec=30)
+
+    def close_session(self, session_id: str, destroy: bool = True) -> dict[str, Any]:
+        """Cleanly close an editor session opened by this CLI."""
+        args = ["session", "close", "--session", session_id]
+        if destroy:
+            args.append("--destroy")
+        return self._run_cli(args, timeout_sec=15)
+
+    def invoke_js(
+        self,
+        session_id: str,
+        js_code: str,
+        args_obj: dict[str, Any] | None = None,
+        timeout_ms: int = 45000,
+    ) -> dict[str, Any]:
+        """Execute JS source inside an open session via `--code-file` (avoids Windows 32KB cmd limit)."""
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".js", encoding="utf-8", delete=False
+        ) as tf:
+            tf.write(js_code)
+            code_file = tf.name
+
+        try:
+            cli_args = [
+                "invoke",
+                "--session",
+                session_id,
+                "--code-file",
+                code_file.replace("\\", "/"),
+                "--timeout",
+                str(timeout_ms),
+            ]
+            if args_obj is not None:
+                cli_args.extend(["--args", json.dumps(args_obj, ensure_ascii=False)])
+            return self._run_cli(cli_args, timeout_sec=max(20, timeout_ms // 1000 + 10))
+        finally:
+            try:
+                Path(code_file).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def batch_search_devices(self, queries: list[dict[str, Any]]) -> dict[str, Any]:
+        """Run `eda.lib_Device.batchSearchDevices` in a transient headless session (no login needed)."""
+        opened = self.open_session(project_path=None, headless=True, mode="half_offline")
+        if not opened.get("ok"):
+            return opened
+        sid = opened["value"]["sessionId"]
+        try:
+            js = (
+                "const groups = await eda.lib_Device.batchSearchDevices({ queries: __CLI__.args.queries });\n"
+                "return { groups };"
+            )
+            return self.invoke_js(sid, js, args_obj={"queries": queries}, timeout_ms=45000)
+        finally:
+            self.close_session(sid, destroy=True)
+
+    def get_by_lcsc_ids(self, lcsc_id: str) -> dict[str, Any]:
+        """Look up exact LCSC part metadata via `eda.lib_Device.getByLcscIds`."""
+        opened = self.open_session(project_path=None, headless=True, mode="half_offline")
+        if not opened.get("ok"):
+            return opened
+        sid = opened["value"]["sessionId"]
+        try:
+            js = "const item = await eda.lib_Device.getByLcscIds(__CLI__.args.lcscId);\nreturn { item };"
+            return self.invoke_js(sid, js, args_obj={"lcscId": lcsc_id}, timeout_ms=30000)
+        finally:
+            self.close_session(sid, destroy=True)
