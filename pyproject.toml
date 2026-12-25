@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jlc-bom-pilot"
+version = "0.1.0"
+description = "立创供应链驱动的嘉立创EDA (.eprj3 & CLI) AI BOM 降本、缺货平替与 SMT 基础库优化 Agent"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [
+  {name = "JLC-BOM-Pilot Contributors"}
+]
+keywords = ["easyeda", "lceda", "jlc", "eprj3", "bom", "smt", "ai-agent", "mcp", "eda"]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+jlc-bom-pilot = "jlc_bom_pilot.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+jlc_bom_pilot = ["supply_chain/builtin_catalog.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

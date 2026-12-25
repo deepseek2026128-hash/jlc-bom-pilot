@@ -1,0 +1,10 @@
+# EasyEDA Pro V3 log documents REQUIRE LF line endings (not CRLF)
+*.esch2 text eol=lf
+*.epcb2 text eol=lf
+*.epan2 text eol=lf
+*.ecfg text eol=lf
+*.evar text eol=lf
+*.eprj3 text eol=lf
+*.json text eol=lf
+*.py text eol=lf
+*.md text eol=lf
