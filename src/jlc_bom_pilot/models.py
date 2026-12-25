@@ -33,7 +33,10 @@ class OptimizationPolicy:
 
     @classmethod
     def load_from_project(cls, project_dir: str | Path) -> "OptimizationPolicy":
-        cfg_path = Path(project_dir).resolve() / ".jlc-bom-pilot.json"
+        p = Path(project_dir).resolve()
+        if p.is_file():
+            p = p.parent
+        cfg_path = p / ".jlc-bom-pilot.json"
         if not cfg_path.exists():
             return cls()
         data = json.loads(cfg_path.read_text(encoding="utf-8"))

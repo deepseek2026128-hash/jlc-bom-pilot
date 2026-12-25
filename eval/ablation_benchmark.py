@@ -11,16 +11,19 @@ Outputs quantified hardware safety hazard rates vs SMT cost savings to `ABLATION
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
 
 from jlc_bom_pilot.agent.optimizer import BomOptimizationAgent
 from jlc_bom_pilot.eprj3.parser import parse_eprj3_project
 from jlc_bom_pilot.supply_chain.catalog import PartCatalog
 from jlc_bom_pilot.supply_chain.cost_model import compute_cost_breakdown, is_basic_class
 from jlc_bom_pilot.supply_chain.electrical_rules import check_electrical_compatibility
-
-ROOT = Path(__file__).resolve().parent.parent
 
 BENCHMARK_CASES = [
     ("case1_esp32_iot_node", "ESP32-C3 物联网节点"),

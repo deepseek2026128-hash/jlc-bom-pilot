@@ -5,13 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from jlc_bom_pilot.eprj3.archive import resolve_project_dir
 from jlc_bom_pilot.eprj3.parser import ParsedProject, parse_eprj3_project, parse_v3_file
 from jlc_bom_pilot.models import ValidationCheck, VerificationReport
 
 
 def validate_v3_structure(project_dir: str | Path) -> ValidationCheck:
     """Validate LF endings, DOCHEAD presence, JSON structure, and ATTR parent references."""
-    root = Path(project_dir).resolve()
+    root = resolve_project_dir(project_dir)
     errors: list[str] = []
     warnings: list[str] = []
     checked_files: list[str] = []
@@ -119,7 +120,7 @@ def verify_project_after_patch(
     eda_client: Any = None,
 ) -> VerificationReport:
     """Run all verification gates (V3 structure + conservation + optional lceda-pro format validate)."""
-    root = Path(project_dir).resolve()
+    root = resolve_project_dir(project_dir)
     checks: list[ValidationCheck] = []
 
     # Gate 1: Built-in V3 structural validation

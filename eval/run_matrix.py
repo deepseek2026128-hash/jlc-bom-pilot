@@ -12,17 +12,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
+import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT / "src") not in sys.path:
+    sys.path.insert(0, str(ROOT / "src"))
+
 from jlc_bom_pilot.agent.optimizer import BomOptimizationAgent
 from jlc_bom_pilot.llm.providers import PROVIDER_REGISTRY, MultiProviderLlmClient, load_dotenv
 from jlc_bom_pilot.models import OptimizationResult
-
-ROOT = Path(__file__).resolve().parent.parent
 
 
 def evaluate_case_assertions(case_name: str, res: OptimizationResult) -> tuple[bool, list[str]]:
@@ -106,11 +110,19 @@ def run_matrix(
         provider = str(tgt["provider"]).strip().lower()
         model = tgt.get("model")
         spec = PROVIDER_REGISTRY[provider]
-        client = MultiProviderLlmClient(provider=provider, model=model)
+        vendor_label = str(tgt.get("vendor") or spec.vendor)
+        custom_key = os.environ.get(str(tgt["api_key_env"]), "") if tgt.get("api_key_env") else None
+        custom_base = tgt.get("base_url")
+        client = MultiProviderLlmClient(
+            provider=provider,
+            model=model,
+            api_key=custom_key,
+            base_url=custom_base,
+        )
         if only_configured and not client.is_configured():
             summary_rows.append(
                 {
-                    "vendor": spec.vendor,
+                    "vendor": vendor_label,
                     "provider": provider,
                     "model": client.model,
                     "status": "SKIPPED (API key not set)",
@@ -138,6 +150,8 @@ def run_matrix(
                     agent = BomOptimizationAgent(
                         provider=provider,
                         model=model,
+                        api_key=custom_key,
+                        base_url=custom_base,
                         use_live_eda=use_live,
                     )
                     res = agent.optimize(
@@ -164,7 +178,8 @@ def run_matrix(
                             "react_retries": sum(p.retry_count for p in res.proposals),
                         }
                     )
-                    (run_dir / f"{provider}_{case_name}.json").write_text(
+                    vendor_slug = "".join(ch if ch.isalnum() else "_" for ch in vendor_label.lower()).strip("_")
+                    (run_dir / f"{vendor_slug}_{case_name}.json").write_text(
                         json.dumps(res.to_dict(), ensure_ascii=False, indent=2),
                         encoding="utf-8",
                     )
@@ -182,7 +197,7 @@ def run_matrix(
         all_ok = passed_count == len(cases)
         summary_rows.append(
             {
-                "vendor": spec.vendor,
+                "vendor": vendor_label,
                 "provider": provider,
                 "model": client.model,
                 "status": "PASS" if all_ok else f"PARTIAL ({passed_count}/{len(cases)})",

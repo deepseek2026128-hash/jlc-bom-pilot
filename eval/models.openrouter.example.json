@@ -1,0 +1,23 @@
+{
+  "board_qty": 5,
+  "use_live_eda": false,
+  "verify_with_eda": true,
+  "cases": [
+    "examples/case1_esp32_iot_node",
+    "examples/case2_typec_pd_power",
+    "examples/case3_sensor_hub_shortage",
+    "examples/case4_motor_24v_driver"
+  ],
+  "targets": [
+    { "vendor": "Deterministic Baseline", "provider": "deterministic", "model": "rule-engine-v1", "enabled": true },
+    { "vendor": "OpenAI", "provider": "openrouter", "model": "openai/gpt-4o-mini", "enabled": true },
+    { "vendor": "Anthropic", "provider": "openrouter", "model": "anthropic/claude-3.5-sonnet", "enabled": true },
+    { "vendor": "Google", "provider": "openrouter", "model": "google/gemini-2.5-flash", "enabled": true },
+    { "vendor": "DeepSeek", "provider": "openrouter", "model": "deepseek/deepseek-chat", "enabled": true },
+    { "vendor": "Alibaba Qwen", "provider": "openrouter", "model": "qwen/qwen-plus", "enabled": true },
+    { "vendor": "Zhipu GLM", "provider": "openrouter", "model": "z-ai/glm-4.5", "enabled": true },
+    { "vendor": "Moonshot Kimi", "provider": "openrouter", "model": "moonshotai/kimi-k2", "enabled": true },
+    { "vendor": "MiniMax", "provider": "openrouter", "model": "minimax/minimax-m1", "enabled": true },
+    { "vendor": "xAI", "provider": "openrouter", "model": "x-ai/grok-3-mini", "enabled": true }
+  ]
+}

@@ -54,58 +54,67 @@ cd jlc-bom-pilot
 pip install -e .
 ```
 
-### 2. 一键运行全部 30 项自动化验收测试（含 12 项审计回归测试）
+### 2. 一键全场景体验（无需配置 API Key，不修改原工程文件）
 
 ```bash
+# 10 秒跑完全部 4 个内置 .eprj3 工程，输出降本与安全门禁拦截总表
+jlc-bom-pilot demo --no-eda-verify
+
+# 一键运行全部 34 项自动化验收测试（含 12 项审计回归 + .epro2 归档 + ReAct + MCP）
 # Windows PowerShell
 $env:PYTHONPATH="src"; python -m unittest discover -s tests -v
-
 # macOS / Linux
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-### 3. 核心 CLI 命令一览
+### 3. 核心 CLI 命令一览（同时支持 `.eprj3` 目录、`.eprj3` 文件以及在线版导出的 `.epro2` 压缩包）
 
 ```bash
 # 检查本地嘉立创 EDA CLI 桥接连通性与已配置模型厂商
 jlc-bom-pilot doctor
 
-# 1) 审计 BOM 成本与供应链风险（非侵入式）
+# 1) 审计 BOM 成本与供应链风险（非侵入式；支持 .eprj3 目录或 .epro2 文件）
 jlc-bom-pilot audit examples/case2_typec_pd_power --qty 5
 
 # 2) 执行优化 + 生成交互式 HTML 可视化仪表盘 + 导出嘉立创 SMT 标准 BOM CSV
 jlc-bom-pilot optimize examples/case2_typec_pd_power --qty 5 \
   --output-html report_case2.html --export-bom bom_case2_jlc.csv
 
-# 3) 开启实时立创库搜索 + 安全回写 .eprj3 + 双重校验（失败自动回滚）
-#    支持工程策略锁：--lock 锁定位号、--protect-net 保护精密/射频网络、--min-stock 最低库存、--derating 降额倍数
+# 3) 支持直接优化立创在线版导出的 .epro2 压缩包（自动产出 *_optimized.epro2）
+jlc-bom-pilot optimize my_board.epro2 --apply --output-epro2 my_board_optimized.epro2
+
+# 4) 开启实时立创库搜索 + 安全回写 .eprj3 + 工程策略锁（位号锁/精密网络锁/最低库存/降额倍数）
+jlc-bom-pilot init-policy examples/case1_esp32_iot_node
 jlc-bom-pilot optimize examples/case1_esp32_iot_node --live --apply --min-stock 1000 --derating 1.5
 
-# 4) 查看备份快照或一键字节级回滚
+# 5) 查看备份快照或一键字节级回滚
 jlc-bom-pilot rollback examples/case1_esp32_iot_node --list
 jlc-bom-pilot rollback examples/case1_esp32_iot_node
 
-# 5) 直接连接当前已打开的嘉立创 EDA 专业版 GUI 工程执行实时优化 + DRC / PCB 同步
+# 6) 直接连接当前已打开的嘉立创 EDA 专业版 GUI 工程执行实时优化 + DRC / PCB 同步
 jlc-bom-pilot sessions
 jlc-bom-pilot live-optimize --apply --sync-pcb --output-html live_report.html
 
-# 6) 独立运行官方 V3 格式校验（含 lceda-pro format validate）
+# 7) 独立运行官方 V3 格式校验（含 lceda-pro format validate）
 jlc-bom-pilot verify examples/case4_motor_24v_driver
 
-# 7) 运行基线消融对比实验（刷新 ABLATION_REPORT.md）
-PYTHONPATH=src:. python -m eval.ablation_benchmark
+# 8) 运行基线消融对比实验（无需手设 PYTHONPATH，直接刷新 ABLATION_REPORT.md）
+python eval/ablation_benchmark.py
 ```
 
 ---
 
 ## 四、 全球多模型厂商同任务兼容性评测
 
-内置零依赖适配器，支持 **10 家全球模型厂商**（OpenAI / Anthropic / Google Gemini / DeepSeek / 通义千问 Qwen / 智谱 GLM / 月之暗面 Kimi / MiniMax / 字节豆包 Doubao / xAI Grok，以及 OpenRouter）：
+内置零依赖适配器，支持 **10 家全球模型厂商**（OpenAI / Anthropic / Google Gemini / DeepSeek / 通义千问 Qwen / 智谱 GLM / 月之暗面 Kimi / MiniMax / 字节豆包 Doubao / xAI Grok），同时支持 **OpenRouter 单 Key 一键评测 9 家全球厂商**：
 
 ```bash
 cp .env.example .env
-# 在 .env 中填入你已有的 API Key，一键跑通 4 个标准工程并生成 COMPATIBILITY_REPORT.md
-python -m eval.run_matrix --config eval/models.example.json --only-configured
+# 方式 A：在 .env 中填入各厂商官方 API Key
+python eval/run_matrix.py --config eval/models.example.json --only-configured
+
+# 方式 B：在 .env 中仅填一个 OPENROUTER_API_KEY，一键同任务横评 9 家全球模型厂商
+python eval/run_matrix.py --config eval/models.openrouter.example.json --only-configured
 ```
 
 ---

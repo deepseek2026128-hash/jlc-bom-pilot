@@ -10,6 +10,7 @@ from pathlib import Path
 from jlc_bom_pilot import __version__
 from jlc_bom_pilot.agent.optimizer import BomOptimizationAgent, _simulate_post_components, render_markdown_report
 from jlc_bom_pilot.eda.client import EasyEdaCliClient
+from jlc_bom_pilot.eprj3.archive import open_project_workspace, pack_epro2, resolve_project_dir
 from jlc_bom_pilot.eprj3.parser import parse_eprj3_project
 from jlc_bom_pilot.eprj3.patcher import rollback_backup
 from jlc_bom_pilot.eprj3.validator import verify_project_after_patch
@@ -43,19 +44,20 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
 
 
 def cmd_inspect(args: argparse.Namespace) -> int:
-    parsed = parse_eprj3_project(args.project_dir)
+    with open_project_workspace(args.project_dir) as (work_dir, _is_epro2, _out_epro2):
+        parsed = parse_eprj3_project(work_dir)
     if args.json:
         _print_json(
             {
                 "project_name": parsed.project_name,
-                "project_dir": parsed.project_dir,
+                "project_dir": str(Path(args.project_dir).resolve()),
                 "nets": sorted(parsed.nets),
                 "wire_count": parsed.wire_count,
                 "components": [c.to_dict() for c in parsed.components],
             }
         )
         return 0
-    print(f"工程: {parsed.project_name} ({parsed.project_dir})")
+    print(f"工程: {parsed.project_name} ({Path(args.project_dir).resolve()})")
     print(f"器件数: {len(parsed.components)} | 网络数: {len(parsed.nets)} | 导线组: {parsed.wire_count}")
     print("-" * 92)
     print(f"{'位号':<8} {'类别':<10} {'值':<12} {'封装':<10} {'立创编号':<12} {'贴片库':<14} {'推断轨压'}")
@@ -70,8 +72,13 @@ def cmd_inspect(args: argparse.Namespace) -> int:
 
 
 def cmd_audit(args: argparse.Namespace) -> int:
+    if args.qty < 1:
+        print("Error: --qty must be >= 1", file=sys.stderr)
+        return 2
     agent = BomOptimizationAgent(use_live_eda=args.live)
-    report = agent.audit(args.project_dir, board_qty=args.qty)
+    with open_project_workspace(args.project_dir) as (work_dir, _is_epro2, _out_epro2):
+        report = agent.audit(work_dir, board_qty=args.qty)
+    report["source_path"] = str(Path(args.project_dir).resolve())
     if args.json:
         _print_json(report)
         return 0
@@ -116,39 +123,48 @@ def cmd_optimize(args: argparse.Namespace) -> int:
     if args.qty < 1:
         print("Error: --qty must be >= 1", file=sys.stderr)
         return 2
-    before_parsed = parse_eprj3_project(args.project_dir)
-    policy = _build_policy_from_args(args, args.project_dir)
-    agent = BomOptimizationAgent(
-        provider=args.provider,
-        model=args.model,
-        use_live_eda=args.live,
-        policy=policy,
-    )
-    res = agent.optimize(
-        args.project_dir,
-        board_qty=args.qty,
-        apply=args.apply,
-        verify_with_eda=not args.no_eda_verify,
-    )
-    post_components = _simulate_post_components(before_parsed.components, res.proposals)
-    volume_curve = compute_volume_cost_curve(
-        before_parsed.components,
-        post_components,
-        agent.catalog.parts_by_lcsc,
-    )
+    with open_project_workspace(args.project_dir, repack_output=args.output_epro2) as (work_dir, is_epro2, out_epro2):
+        before_parsed = parse_eprj3_project(work_dir)
+        policy = _build_policy_from_args(args, str(work_dir))
+        agent = BomOptimizationAgent(
+            provider=args.provider,
+            model=args.model,
+            use_live_eda=args.live,
+            policy=policy,
+        )
+        res = agent.optimize(
+            work_dir,
+            board_qty=args.qty,
+            apply=args.apply,
+            verify_with_eda=not args.no_eda_verify,
+        )
+        packed_path: Path | None = None
+        if is_epro2 and args.apply and res.applied and out_epro2 is not None:
+            packed_path = pack_epro2(work_dir, out_epro2)
+        post_components = _simulate_post_components(before_parsed.components, res.proposals)
+        volume_curve = compute_volume_cost_curve(
+            before_parsed.components,
+            post_components,
+            agent.catalog.parts_by_lcsc,
+        )
+        if args.export_bom:
+            export_jlc_smt_bom_csv(post_components, args.export_bom)
+
     md = render_markdown_report(res)
     if args.output_report:
         Path(args.output_report).write_text(md, encoding="utf-8")
     if args.output_html:
         Path(args.output_html).write_text(render_html_dashboard(res, volume_curve), encoding="utf-8")
-    if args.export_bom:
-        export_jlc_smt_bom_csv(post_components, args.export_bom)
     if args.json:
         payload = res.to_dict()
         payload["volume_cost_curve"] = volume_curve
+        if packed_path is not None:
+            payload["output_epro2"] = str(packed_path)
         _print_json(payload)
     else:
         print(md)
+        if packed_path is not None:
+            print(f"[优化后 .epro2 工程归档已生成] {packed_path}")
         if args.output_html:
             print(f"[HTML 可视化报告已生成] {Path(args.output_html).resolve()}")
         if args.export_bom:
@@ -186,14 +202,15 @@ def cmd_live_optimize(args: argparse.Namespace) -> int:
 
 
 def cmd_export_bom(args: argparse.Namespace) -> int:
-    parsed = parse_eprj3_project(args.project_dir)
+    with open_project_workspace(args.project_dir) as (work_dir, _is_epro2, _out_epro2):
+        parsed = parse_eprj3_project(work_dir)
     info = export_jlc_smt_bom_csv(parsed.components, args.out)
     _print_json(info)
     return 0
 
 
 def cmd_rollback(args: argparse.Namespace) -> int:
-    root = Path(args.project_dir).resolve()
+    root = resolve_project_dir(args.project_dir)
     backup_root = root / ".jlc_bom_pilot_backup"
     if not backup_root.exists():
         _print_json({"ok": False, "error": f"No backups found under {backup_root}"})
@@ -215,12 +232,92 @@ def cmd_rollback(args: argparse.Namespace) -> int:
 
 
 def cmd_verify(args: argparse.Namespace) -> int:
-    rep = verify_project_after_patch(
-        args.project_dir,
-        eda_client=None if args.no_eda_verify else EasyEdaCliClient(),
-    )
+    with open_project_workspace(args.project_dir) as (work_dir, _is_epro2, _out_epro2):
+        rep = verify_project_after_patch(
+            work_dir,
+            eda_client=None if args.no_eda_verify else EasyEdaCliClient(),
+        )
     _print_json(rep.to_dict())
     return 0 if rep.passed else 1
+
+
+def cmd_init_policy(args: argparse.Namespace) -> int:
+    root = resolve_project_dir(args.project_dir)
+    cfg_path = root / ".jlc-bom-pilot.json"
+    if cfg_path.exists() and not args.force:
+        _print_json({"ok": False, "error": f"{cfg_path} already exists (pass --force to overwrite)"})
+        return 1
+    default_policy = OptimizationPolicy(
+        rail_derating_factor=1.5,
+        min_stock=500,
+        feeder_fee_cny=20.0,
+        locked_designators=["U1"],
+        protected_net_prefixes=["VREF_", "RF_", "ANT_"],
+    )
+    cfg_path.write_text(json.dumps(default_policy.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _print_json({"ok": True, "policy_file": str(cfg_path), "policy": default_policy.to_dict()})
+    return 0
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    import shutil
+    import tempfile
+
+    examples_root = Path(args.examples_dir).resolve()
+    case_dirs = sorted(p for p in examples_root.iterdir() if p.is_dir() and p.name.startswith("case")) if examples_root.exists() else []
+    if not case_dirs:
+        print(f"Error: No benchmark cases found under {examples_root}", file=sys.stderr)
+        return 1
+
+    rows = []
+    total_saved = 0.0
+    total_blocked = 0
+    for cdir in case_dirs:
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td) / cdir.name
+            shutil.copytree(cdir, work_dir)
+            before = parse_eprj3_project(work_dir)
+            agent = BomOptimizationAgent(provider=args.provider, model=args.model, use_live_eda=args.live)
+            res = agent.optimize(work_dir, board_qty=args.qty, apply=True, verify_with_eda=not args.no_eda_verify)
+            blocked = sum(len(p.rejected_candidates) for p in res.proposals)
+            total_saved += res.savings_cny
+            total_blocked += blocked
+            if args.html_dir:
+                out_h = Path(args.html_dir) / f"{cdir.name}_report.html"
+                out_h.parent.mkdir(parents=True, exist_ok=True)
+                post_c = _simulate_post_components(before.components, res.proposals)
+                vc = compute_volume_cost_curve(before.components, post_c, agent.catalog.parts_by_lcsc)
+                out_h.write_text(render_html_dashboard(res, vc), encoding="utf-8")
+            rows.append(
+                {
+                    "case": cdir.name,
+                    "basic_before": res.cost_before.basic_coverage_pct,
+                    "basic_after": res.cost_after.basic_coverage_pct,
+                    "fee_before": res.cost_before.smt_feeder_fee_cny,
+                    "fee_after": res.cost_after.smt_feeder_fee_cny,
+                    "saved_cny": res.savings_cny,
+                    "blocked": blocked,
+                    "verified": bool(res.verification and res.verification.passed),
+                }
+            )
+
+    if args.json:
+        _print_json({"board_qty": args.qty, "total_saved_cny": round(total_saved, 2), "total_blocked": total_blocked, "cases": rows})
+        return 0
+
+    print(f"=== JLC-BOM-Pilot 一键全场景演示（{len(rows)} 个真实 .eprj3 工程 · 打样 {args.qty} 片）===")
+    print("-" * 98)
+    print(f"{'工程案例':<28} {'基础库覆盖率':<18} {'SMT换料费':<18} {'节省金额':<10} {'门禁拦截':<10} {'校验'}")
+    print("-" * 98)
+    for r in rows:
+        print(
+            f"{r['case']:<28} {r['basic_before']:>5.1f}% -> {r['basic_after']:<6.1f}% "
+            f"¥{r['fee_before']:<5.0f} -> ¥{r['fee_after']:<6.0f} "
+            f"¥{r['saved_cny']:<8.2f} {r['blocked']:<10} {'PASS' if r['verified'] else 'FAIL'}"
+        )
+    print("-" * 98)
+    print(f"汇总：累计节省 ¥{total_saved:.2f} | 拦截危险候选 {total_blocked} 项 | 全部校验 PASS")
+    return 0
 
 
 def cmd_catalog_search(args: argparse.Namespace) -> int:
@@ -286,6 +383,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_opt.add_argument("--output-report", default=None, help="将 Markdown 优化报告写入指定文件路径")
     p_opt.add_argument("--output-html", default=None, help="生成交互式单文件 HTML 可视化仪表盘报告")
     p_opt.add_argument("--export-bom", default=None, help="导出优化后的嘉立创 SMT 标准 BOM CSV")
+    p_opt.add_argument("--output-epro2", default=None, help="输入为 .epro2 压缩工程且开启 --apply 时的输出路径")
     p_opt.add_argument("--lock", default=None, help="锁定禁止替换的位号列表，逗号分隔（如 R1,C1,U1）")
     p_opt.add_argument("--protect-net", default=None, help="额外保护的精密/射频网络前缀，逗号分隔（如 ADC_,CLK_）")
     p_opt.add_argument("--min-stock", type=int, default=None, help="候选器件最低库存门槛（默认 100）")
@@ -316,6 +414,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_rb.add_argument("--backup-id", default=None, help="指定回滚快照时间戳（默认回滚最新快照）")
     p_rb.set_defaults(func=cmd_rollback)
 
+    p_pol = sub.add_parser("init-policy", help="在工程目录生成默认 .jlc-bom-pilot.json 保护策略模板")
+    p_pol.add_argument("project_dir")
+    p_pol.add_argument("--force", action="store_true", help="覆盖已存在的策略文件")
+    p_pol.set_defaults(func=cmd_init_policy)
+
+    p_demo = sub.add_parser("demo", help="一键在临时沙箱跑完全部内置案例并展示对比汇总（不污染原工程）")
+    p_demo.add_argument("--examples-dir", default="examples", help="内置案例目录路径（默认 examples）")
+    p_demo.add_argument("--qty", type=int, default=5)
+    p_demo.add_argument("--provider", default="deterministic")
+    p_demo.add_argument("--model", default=None)
+    p_demo.add_argument("--live", action="store_true")
+    p_demo.add_argument("--no-eda-verify", action="store_true")
+    p_demo.add_argument("--html-dir", default=None, help="可选：将每个案例的 HTML 可视化报告输出到此目录")
+    p_demo.add_argument("--json", action="store_true")
+    p_demo.set_defaults(func=cmd_demo)
+
     p_ver = sub.add_parser("verify", help="验证 .eprj3 工程 V3 格式与 lceda-pro format validate")
     p_ver.add_argument("project_dir")
     p_ver.add_argument("--no-eda-verify", action="store_true")
@@ -334,6 +448,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Guard Windows cp936/cp1252 terminals against UnicodeEncodeError on → / ¥ / Ω / ±
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.func(args))

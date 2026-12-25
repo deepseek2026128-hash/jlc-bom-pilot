@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from jlc_bom_pilot.eprj3.archive import resolve_project_dir
 from jlc_bom_pilot.eprj3.parser import ParsedDocument, ParsedProject, parse_eprj3_project
 from jlc_bom_pilot.models import CatalogPart, ReplacementProposal
 
@@ -36,7 +37,7 @@ def _format_v3_line(outer: dict[str, Any], payload: dict[str, Any]) -> str:
 
 def create_backup(project_dir: str | Path) -> Path:
     """Create a complete snapshot of project V3 files before patching."""
-    root = Path(project_dir).resolve()
+    root = resolve_project_dir(project_dir)
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
     backup_root = root / ".jlc_bom_pilot_backup" / ts
     backup_root.mkdir(parents=True, exist_ok=True)
@@ -56,7 +57,7 @@ def create_backup(project_dir: str | Path) -> Path:
 
 def rollback_backup(project_dir: str | Path, backup_dir: str | Path) -> list[str]:
     """Restore all backed-up files byte-for-byte."""
-    root = Path(project_dir).resolve()
+    root = resolve_project_dir(project_dir)
     backup = Path(backup_dir).resolve()
     restored: list[str] = []
     if not backup.exists():
@@ -142,7 +143,7 @@ def apply_proposals_to_eprj3(
 
     Returns `(backup_dir, modified_files)`.
     """
-    root = Path(project_dir).resolve()
+    root = resolve_project_dir(project_dir)
     project = parsed or parse_eprj3_project(root)
     backup_dir = create_backup(root)
 
