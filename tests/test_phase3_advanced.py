@@ -9,14 +9,8 @@ from unittest.mock import patch
 
 from jlc_bom_pilot.agent.optimizer import BomOptimizationAgent
 from jlc_bom_pilot.cli import main as cli_main
-from jlc_bom_pilot.eprj3.parser import parse_eprj3_project
 from jlc_bom_pilot.llm.providers import LlmResponse
 from jlc_bom_pilot.models import BomComponent, CatalogPart
-from jlc_bom_pilot.reporting import (
-    compute_volume_cost_curve,
-    export_jlc_smt_bom_csv,
-    render_html_dashboard,
-)
 from jlc_bom_pilot.supply_chain.electrical_rules import check_electrical_compatibility
 
 ROOT = Path(__file__).resolve().parent.parent

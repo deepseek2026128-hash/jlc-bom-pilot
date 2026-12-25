@@ -205,8 +205,89 @@ class BomOptimizationAgent:
             return "live_pricing_api"
         return "offline_deterministic_catalog"
 
+    def _partition_components_by_policy(
+        self,
+        components: list[BomComponent],
+        redundant_designators: set[str],
+    ) -> tuple[list[tuple[BomComponent, list[CatalogPart]]], list[ReplacementProposal]]:
+        """Partition components into policy-protected/already-Basic keeps vs optimizable candidates."""
+        eval_items: list[tuple[BomComponent, list[CatalogPart]]] = []
+        kept_proposals: list[ReplacementProposal] = []
+
+        for comp in components:
+            cur_part = self.catalog.get(comp.lcsc_part)
+            cur_class = cur_part.jlc_part_class if cur_part else comp.jlc_part_class
+            orig_pkg = normalize_package(comp.package or comp.footprint_name)
+
+            if self.policy.is_designator_locked(comp.designator):
+                kept_proposals.append(
+                    ReplacementProposal(
+                        designator=comp.designator,
+                        unique_id=comp.unique_id,
+                        primitive_id=comp.primitive_id,
+                        doc_uuid=comp.doc_uuid,
+                        action="keep",
+                        original_lcsc=comp.lcsc_part,
+                        original_class=cur_class,
+                        original_package=orig_pkg,
+                        original_value=comp.value,
+                        reason=f"受工程策略锁定保护（locked_designators 包含 {comp.designator}），跳过替换。",
+                        safety=SafetyCheckResult(passed=True, checked_rules=["LOCKED_BY_POLICY"]),
+                        llm_provider=self.llm.provider,
+                        llm_model=self.llm.model,
+                    )
+                )
+                continue
+
+            prot_net = self.policy.matched_protected_net(comp.connected_nets)
+            if prot_net is not None:
+                kept_proposals.append(
+                    ReplacementProposal(
+                        designator=comp.designator,
+                        unique_id=comp.unique_id,
+                        primitive_id=comp.primitive_id,
+                        doc_uuid=comp.doc_uuid,
+                        action="keep",
+                        original_lcsc=comp.lcsc_part,
+                        original_class=cur_class,
+                        original_package=orig_pkg,
+                        original_value=comp.value,
+                        reason=f"位于精密/射频保护网络 `{prot_net}`（匹配 protected_net_prefixes），保守锁定原选型。",
+                        safety=SafetyCheckResult(passed=True, checked_rules=["PROTECTED_NET_POLICY"]),
+                        llm_provider=self.llm.provider,
+                        llm_model=self.llm.model,
+                    )
+                )
+                continue
+
+            if not _needs_optimization(comp, cur_part, redundant_designators):
+                kept_proposals.append(
+                    ReplacementProposal(
+                        designator=comp.designator,
+                        unique_id=comp.unique_id,
+                        primitive_id=comp.primitive_id,
+                        doc_uuid=comp.doc_uuid,
+                        action="keep",
+                        original_lcsc=comp.lcsc_part,
+                        original_class=cur_class,
+                        original_package=orig_pkg,
+                        original_value=comp.value,
+                        reason="已是立创基础库现货器件且无冗余合并需求，保持原选型。",
+                        safety=SafetyCheckResult(passed=True, checked_rules=["SKIP_ALREADY_BASIC"]),
+                        llm_provider=self.llm.provider,
+                        llm_model=self.llm.model,
+                    )
+                )
+                continue
+
+            eval_items.append((comp, self.catalog.find_candidates(comp, max_results=6)))
+
+        return eval_items, kept_proposals
+
     def audit(self, project_dir: str | Path, board_qty: int = 5) -> dict[str, Any]:
         """Perform non-destructive BOM cost & supply-chain risk audit."""
+        if board_qty < 1:
+            raise ValueError(f"board_qty must be >= 1, got {board_qty!r}")
         parsed = parse_eprj3_project(project_dir)
         enrich_info = self.catalog.enrich_for_components(parsed.components)
         cost = compute_cost_breakdown(
@@ -263,75 +344,9 @@ class BomOptimizationAgent:
         redundant_designators = {d for g in consolidations for d in g["designators"]}
 
         # Prepare candidate pools for all components needing attention
-        eval_items: list[tuple[BomComponent, list[CatalogPart]]] = []
-        proposals: list[ReplacementProposal] = []
-
-        for comp in parsed.components:
-            cur_part = self.catalog.get(comp.lcsc_part)
-            # Policy Lock Gate: explicitly locked designators or precision/RF protected nets
-            if self.policy.is_designator_locked(comp.designator):
-                proposals.append(
-                    ReplacementProposal(
-                        designator=comp.designator,
-                        unique_id=comp.unique_id,
-                        primitive_id=comp.primitive_id,
-                        doc_uuid=comp.doc_uuid,
-                        action="keep",
-                        original_lcsc=comp.lcsc_part,
-                        original_class=cur_part.jlc_part_class if cur_part else comp.jlc_part_class,
-                        original_package=normalize_package(comp.package or comp.footprint_name),
-                        original_value=comp.value,
-                        reason=f"受工程策略锁定保护（locked_designators 包含 {comp.designator}），跳过替换。",
-                        safety=SafetyCheckResult(passed=True, checked_rules=["LOCKED_BY_POLICY"]),
-                        llm_provider=self.llm.provider,
-                        llm_model=self.llm.model,
-                    )
-                )
-                continue
-
-            prot_net = self.policy.matched_protected_net(comp.connected_nets)
-            if prot_net is not None:
-                proposals.append(
-                    ReplacementProposal(
-                        designator=comp.designator,
-                        unique_id=comp.unique_id,
-                        primitive_id=comp.primitive_id,
-                        doc_uuid=comp.doc_uuid,
-                        action="keep",
-                        original_lcsc=comp.lcsc_part,
-                        original_class=cur_part.jlc_part_class if cur_part else comp.jlc_part_class,
-                        original_package=normalize_package(comp.package or comp.footprint_name),
-                        original_value=comp.value,
-                        reason=f"位于精密/射频保护网络 `{prot_net}`（匹配 protected_net_prefixes），保守锁定原选型。",
-                        safety=SafetyCheckResult(passed=True, checked_rules=["PROTECTED_NET_POLICY"]),
-                        llm_provider=self.llm.provider,
-                        llm_model=self.llm.model,
-                    )
-                )
-                continue
-
-            if not _needs_optimization(comp, cur_part, redundant_designators):
-                proposals.append(
-                    ReplacementProposal(
-                        designator=comp.designator,
-                        unique_id=comp.unique_id,
-                        primitive_id=comp.primitive_id,
-                        doc_uuid=comp.doc_uuid,
-                        action="keep",
-                        original_lcsc=comp.lcsc_part,
-                        original_class=cur_part.jlc_part_class if cur_part else comp.jlc_part_class,
-                        original_package=normalize_package(comp.package or comp.footprint_name),
-                        original_value=comp.value,
-                        reason="已是立创基础库现货器件且无冗余合并需求，保持原选型。",
-                        safety=SafetyCheckResult(passed=True, checked_rules=["SKIP_ALREADY_BASIC"]),
-                        llm_provider=self.llm.provider,
-                        llm_model=self.llm.model,
-                    )
-                )
-                continue
-
-            cands = self.catalog.find_candidates(comp, max_results=6)
-            eval_items.append((comp, cands))
+        eval_items, proposals = self._partition_components_by_policy(
+            parsed.components, redundant_designators
+        )
 
         # Step 4: Plan decisions (LLM with ReAct safety gate OR deterministic engine)
         planned = self._plan_with_safety_gate(
@@ -465,9 +480,9 @@ class BomOptimizationAgent:
                     jlc_part_class=other.get("JLCPCB Part Class") or "Unknown",
                     description=desc,
                     datasheet=other.get("Datasheet", ""),
-                    x=float(item.get("x", 0.0)),
-                    y=float(item.get("y", 0.0)),
-                    rotation=float(item.get("rotation", 0.0)),
+                    x=float(item.get("x") or 0.0),
+                    y=float(item.get("y") or 0.0),
+                    rotation=float(item.get("rotation") or 0.0),
                     connected_nets=nets,
                     inferred_rail_voltage=inferred_rail,
                     tolerance=other.get("Tolerance", ""),
@@ -502,69 +517,9 @@ class BomOptimizationAgent:
         consolidations = find_consolidation_groups(components)
         redundant_designators = {d for g in consolidations for d in g["designators"]}
 
-        eval_items: list[tuple[BomComponent, list[CatalogPart]]] = []
-        proposals: list[ReplacementProposal] = []
-        for comp in components:
-            cur_part = self.catalog.get(comp.lcsc_part)
-            if self.policy.is_designator_locked(comp.designator):
-                proposals.append(
-                    ReplacementProposal(
-                        designator=comp.designator,
-                        unique_id=comp.unique_id,
-                        primitive_id=comp.primitive_id,
-                        doc_uuid=comp.doc_uuid,
-                        action="keep",
-                        original_lcsc=comp.lcsc_part,
-                        original_class=cur_part.jlc_part_class if cur_part else comp.jlc_part_class,
-                        original_package=normalize_package(comp.package or comp.footprint_name),
-                        original_value=comp.value,
-                        reason=f"受工程策略锁定保护（locked_designators 包含 {comp.designator}），跳过替换。",
-                        safety=SafetyCheckResult(passed=True, checked_rules=["LOCKED_BY_POLICY"]),
-                        llm_provider=self.llm.provider,
-                        llm_model=self.llm.model,
-                    )
-                )
-                continue
-            prot_net = self.policy.matched_protected_net(comp.connected_nets)
-            if prot_net is not None:
-                proposals.append(
-                    ReplacementProposal(
-                        designator=comp.designator,
-                        unique_id=comp.unique_id,
-                        primitive_id=comp.primitive_id,
-                        doc_uuid=comp.doc_uuid,
-                        action="keep",
-                        original_lcsc=comp.lcsc_part,
-                        original_class=cur_part.jlc_part_class if cur_part else comp.jlc_part_class,
-                        original_package=normalize_package(comp.package or comp.footprint_name),
-                        original_value=comp.value,
-                        reason=f"位于精密/射频保护网络 `{prot_net}`（匹配 protected_net_prefixes），保守锁定原选型。",
-                        safety=SafetyCheckResult(passed=True, checked_rules=["PROTECTED_NET_POLICY"]),
-                        llm_provider=self.llm.provider,
-                        llm_model=self.llm.model,
-                    )
-                )
-                continue
-            if not _needs_optimization(comp, cur_part, redundant_designators):
-                proposals.append(
-                    ReplacementProposal(
-                        designator=comp.designator,
-                        unique_id=comp.unique_id,
-                        primitive_id=comp.primitive_id,
-                        doc_uuid=comp.doc_uuid,
-                        action="keep",
-                        original_lcsc=comp.lcsc_part,
-                        original_class=cur_part.jlc_part_class if cur_part else comp.jlc_part_class,
-                        original_package=normalize_package(comp.package or comp.footprint_name),
-                        original_value=comp.value,
-                        reason="已是立创基础库现货器件，保持原选型。",
-                        safety=SafetyCheckResult(passed=True, checked_rules=["SKIP_ALREADY_BASIC"]),
-                        llm_provider=self.llm.provider,
-                        llm_model=self.llm.model,
-                    )
-                )
-            else:
-                eval_items.append((comp, self.catalog.find_candidates(comp, max_results=6)))
+        eval_items, proposals = self._partition_components_by_policy(
+            components, redundant_designators
+        )
 
         proposals.extend(
             self._plan_with_safety_gate(parsed_live, board_qty, eval_items, redundant_designators, trace)
@@ -1067,11 +1022,15 @@ def render_markdown_report(result: OptimizationResult) -> str:
         "| 位号 | 动作 | 原料号 | 目标料号 | 封装 | 门禁 | 工程理由与拦截记录 |",
         "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
+    def _md_cell(text: str) -> str:
+        return (text or "").replace("|", "\\|").replace("\r\n", " ").replace("\n", " ")
+
     for p in result.proposals:
-        tgt = f"`{p.target_part.lcsc_part}` ({p.target_part.jlc_part_class})" if p.target_part else "—"
+        tgt = f"`{p.target_part.lcsc_part}` ({_md_cell(p.target_part.jlc_part_class)})" if p.target_part else "—"
         gate = "PASS" if p.safety.passed else "BLOCKED"
         lines.append(
-            f"| `{p.designator}` | `{p.action}` | `{p.original_lcsc}` | {tgt} | {p.original_package} | {gate} | {p.reason} |"
+            f"| `{_md_cell(p.designator)}` | `{p.action}` | `{_md_cell(p.original_lcsc)}` | {tgt} | "
+            f"{_md_cell(p.original_package)} | {gate} | {_md_cell(p.reason)} |"
         )
 
     if result.verification is not None:

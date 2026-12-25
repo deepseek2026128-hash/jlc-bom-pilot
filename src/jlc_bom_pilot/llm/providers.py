@@ -165,7 +165,10 @@ def extract_json_object(text: str) -> dict[str, Any]:
     Safely strips `<think>...</think>` reasoning blocks (DeepSeek-R1 / QwQ / Claude thinking),
     scans fenced JSON blocks from last to first, and falls back to balanced JSON decoding.
     """
-    raw = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE).strip()
+    raw = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    # If reasoning output was truncated inside an unclosed <think> block, discard it so
+    # half-finished internal thoughts are never misread as final JSON decisions.
+    raw = re.sub(r"<think>.*$", "", raw, flags=re.DOTALL | re.IGNORECASE).strip()
 
     # Prefer the LAST fenced JSON block (final answer after reasoning)
     fences = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", raw, flags=re.DOTALL | re.IGNORECASE)
@@ -314,7 +317,10 @@ class MultiProviderLlmClient:
             ],
         }
         data = self._post_json(url, headers, body)
-        msg = data["choices"][0]["message"]
+        choices = data.get("choices") or []
+        if not choices or not isinstance(choices[0], dict):
+            raise RuntimeError(f"Empty choices returned by provider '{self.provider}' ({self.model})")
+        msg = choices[0].get("message") or {}
         content = msg.get("content")
         if isinstance(content, list):
             content = "\n".join(
@@ -341,7 +347,9 @@ class MultiProviderLlmClient:
         }
         data = self._post_json(url, headers, body)
         blocks = data.get("content", [])
-        text = "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+        text = "\n".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+        if not text.strip():
+            raise RuntimeError(f"Empty content returned by Anthropic ({self.model})")
         usage = data.get("usage", {})
         return text, int(usage.get("input_tokens", 0)), int(usage.get("output_tokens", 0))
 
@@ -355,8 +363,10 @@ class MultiProviderLlmClient:
         }
         data = self._post_json(url, headers, body)
         cands = data.get("candidates", [])
-        parts = cands[0]["content"]["parts"] if cands else []
-        text = "\n".join(p.get("text", "") for p in parts if "text" in p)
+        parts = cands[0].get("content", {}).get("parts", []) if cands and isinstance(cands[0], dict) else []
+        text = "\n".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and "text" in p)
+        if not text.strip():
+            raise RuntimeError(f"Empty candidates returned by Google Gemini ({self.model})")
         usage = data.get("usageMetadata", {})
         return (
             text,

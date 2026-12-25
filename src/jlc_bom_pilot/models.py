@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,14 @@ class OptimizationPolicy:
     feeder_fee_cny: float = 20.0
     locked_designators: list[str] = field(default_factory=list)
     protected_net_prefixes: list[str] = field(default_factory=lambda: ["VREF_", "RF_", "ANT_"])
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.rail_derating_factor) or self.rail_derating_factor < 1.0:
+            raise ValueError(f"rail_derating_factor must be finite and >= 1.0, got {self.rail_derating_factor!r}")
+        if self.min_stock < 0:
+            raise ValueError(f"min_stock must be >= 0, got {self.min_stock!r}")
+        if not math.isfinite(self.feeder_fee_cny) or self.feeder_fee_cny < 0:
+            raise ValueError(f"feeder_fee_cny must be finite and >= 0, got {self.feeder_fee_cny!r}")
 
     def is_designator_locked(self, designator: str) -> bool:
         des = (designator or "").strip().upper()
@@ -39,14 +48,26 @@ class OptimizationPolicy:
         cfg_path = p / ".jlc-bom-pilot.json"
         if not cfg_path.exists():
             return cls()
-        data = json.loads(cfg_path.read_text(encoding="utf-8"))
-        return cls(
-            rail_derating_factor=float(data.get("rail_derating_factor", 1.5)),
-            min_stock=int(data.get("min_stock", 100)),
-            feeder_fee_cny=float(data.get("feeder_fee_cny", 20.0)),
-            locked_designators=[str(x) for x in data.get("locked_designators", [])],
-            protected_net_prefixes=[str(x) for x in data.get("protected_net_prefixes", ["VREF_", "RF_", "ANT_"])],
-        )
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Invalid policy file {cfg_path}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ValueError(f"Policy file {cfg_path} must contain a JSON object")
+        locked = data.get("locked_designators", [])
+        prefixes = data.get("protected_net_prefixes", ["VREF_", "RF_", "ANT_"])
+        if not isinstance(locked, list) or not isinstance(prefixes, list):
+            raise ValueError(f"Policy file {cfg_path}: locked_designators and protected_net_prefixes must be lists")
+        try:
+            return cls(
+                rail_derating_factor=float(data.get("rail_derating_factor", 1.5)),
+                min_stock=int(data.get("min_stock", 100)),
+                feeder_fee_cny=float(data.get("feeder_fee_cny", 20.0)),
+                locked_designators=[str(x) for x in locked],
+                protected_net_prefixes=[str(x) for x in prefixes],
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid policy settings in {cfg_path}: {exc}") from exc
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

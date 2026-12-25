@@ -68,3 +68,16 @@
 - **物理单位与半导体门禁补漏**：`parse_voltage_v` / `parse_labeled_voltage_v` 补齐 `kV` 支持与 `"直流反向耐压"` 标签（防止 `1kV` 整流二极管回退错读 `Vf=1.65V`）；`parse_labeled_current_a` 补齐 `"整流电流"`；`parse_capacitance_farads` 支持原理图常见简写 `100n`/`0.1u`/`22p` 与 `100mR`；`R09` 新增 **LED 发光颜色/波长硬校验**（带词边界防止 `"soldered"` 误命中 `"red"`）并给 `m7`/`n-ch`/`p-ch` 补齐词边界。
 - **工程流与跨平台鲁棒性**：`patcher.py` 在 0 改动时跳过无效快照并清理旧厂商残留；`reporting.py` 修复量产负节省显示（`增 ¥...`）与同 C 编号跨写法 CSV 分行合并；`mcp/server.py` 补齐 `.jlc-bom-pilot.json` 策略加载；`eda/client.py` 为超长 `--args` 内联防 Windows 32KB 命令行溢出；`cli.py` 增加 `demo` 跨目录回退与损坏 `.epro2`/缺失路径友好报错。
 - **验证**：新增 `test_forensic_audit_pass3_bug_regressions`，全量 **45/45 项自动化测试** 通过，`builtin_catalog.json` 63 颗器件元数据一致性审计 0 异常。
+
+## 2026-12-26 · Phase 8 — 对抗性模糊测试（Fuzzing）安全加固与仓库瘦身
+- **对抗性模糊测试（Fuzzing）查漏补缺**：
+  - 修复 `rollback` 在 CLI 与 MCP 中 `backup_id` 路径穿越安全隐患，抽取共享 `resolve_backup_snapshot` 强制校验快照为 `.jlc_bom_pilot_backup` 直接子目录；
+  - 修复 `pack_epro2` 输出文件落在源目录内部时的递归自打包风险；
+  - 补全 MCP `board_qty <= 0` / `limit <= 0` / 负库存与非法降额参数校验、`OptimizationPolicy.__post_init__` 与损坏 JSON 防护、`compute_cost_breakdown` 数量校验；
+  - 修复 `parse_jlcsearch_price_tiers` / `parse_lcsc_price_tiers` 在 `NaN`/`inf` 价格时绕过 `< 0` 检查的问题；
+  - 修复 `parse_v3_line` 非对象外层 JSON 触发 `AttributeError` 与 `COMPONENT`/`LINE` 坐标 `null` 触发 `TypeError` 的崩溃；
+  - 修复 `extract_json_object` 未闭合 `<think>` 块泄露中间推理 JSON；扩展 IEC 中缀阻容记法（`R47`/`4u7`/`2n2`/`4p7`）；转义 Markdown 表格单元格中的 `|` 与换行；禁止空封装器件触发误合并。
+- **代码去重与仓库瘦身**：
+  - 抽取 `optimizer.py` 共享 `_partition_components_by_policy` 消除离线/在线双路径重复代码（净减 41 行）；清理 `reporting.py` 与 `tests/test_phase3_advanced.py` 全部未用导入（AST 静态检查 0 未用导入 / 0 死符号）；
+  - 删除历史冗余 `eval/runs/20261225T123644Z/`、`eval/runs/20261225T142204Z/`（9 个过时 Trace 文件，约 235 KB）与已完成使命的 `docs/registration-copy.md`。
+- **验证**：对抗性模糊测试 0 Findings，全量 **46/46 项自动化测试** 100% 通过。

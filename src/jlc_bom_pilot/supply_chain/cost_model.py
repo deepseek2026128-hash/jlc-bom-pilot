@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import math
 
 from jlc_bom_pilot.models import BomComponent, CatalogPart, CostBreakdown
 from jlc_bom_pilot.supply_chain.electrical_rules import (
@@ -29,6 +30,10 @@ def compute_cost_breakdown(
     feeder_fee_per_extended_cny: float = DEFAULT_EXTENDED_FEEDER_FEE_CNY,
 ) -> CostBreakdown:
     """Compute quantified SMT feeder fee, component BOM cost, Basic coverage, and stock risks."""
+    if board_qty < 1:
+        raise ValueError(f"board_qty must be >= 1, got {board_qty!r}")
+    if not math.isfinite(feeder_fee_per_extended_cny) or feeder_fee_per_extended_cny < 0:
+        raise ValueError(f"feeder_fee_per_extended_cny must be finite and >= 0, got {feeder_fee_per_extended_cny!r}")
     total = len(components)
     basic_lines = 0
     extended_lines = 0
@@ -121,11 +126,11 @@ def find_consolidation_groups(components: list[BomComponent]) -> list[dict[str, 
     groups: dict[tuple[str, str, str], list[BomComponent]] = defaultdict(list)
     for c in components:
         if c.component_category in {"resistor", "capacitor", "ldo", "diode", "mosfet"}:
-            key = (
-                c.component_category,
-                _canonical_value_key(c),
-                normalize_package(c.package or c.footprint_name),
-            )
+            canon_val = _canonical_value_key(c)
+            pkg = normalize_package(c.package or c.footprint_name)
+            if not canon_val or not pkg:
+                continue
+            key = (c.component_category, canon_val, pkg)
             groups[key].append(c)
 
     redundant: list[dict[str, object]] = []

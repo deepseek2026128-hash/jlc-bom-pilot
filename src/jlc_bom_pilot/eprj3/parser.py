@@ -189,9 +189,15 @@ def parse_v3_line(line: str, line_no: int) -> Eprj3Record | None:
         inner_str = inner_str[:-1]
 
     outer = json.loads(outer_str)
+    if not isinstance(outer, dict):
+        raise ValueError(f"Line {line_no}: outer V3 metadata must be a JSON object")
     rec_type = str(outer.get("type", ""))
     rec_id = outer.get("id")
-    ticket = int(outer.get("ticket", 0))
+    try:
+        raw_ticket = outer.get("ticket", 0)
+        ticket = int(raw_ticket) if raw_ticket is not None else 0
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Line {line_no}: invalid integer ticket {outer.get('ticket')!r}") from exc
 
     if inner_str == "":
         inner: Any = ""
@@ -399,6 +405,16 @@ def _quant_pt(x: float, y: float) -> tuple[int, int]:
     return (int(round(x)), int(round(y)))
 
 
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    if val is None or val == "":
+        return default
+    try:
+        num = float(val)
+        return num if math.isfinite(num) else default
+    except (TypeError, ValueError):
+        return default
+
+
 def parse_eprj3_project(project_dir: str | Path) -> ParsedProject:
     """Parse a full `.eprj3` folder or unpacked `.epro2` (`.epru`) project."""
     root = Path(project_dir).resolve()
@@ -529,7 +545,7 @@ def parse_eprj3_project(project_dir: str | Path) -> ParsedProject:
                 g_net = _extract_attr_str(merged_preview, "Global Net Name", "Name")
                 if g_net:
                     parsed.nets.add(g_net)
-                    net_flags.append((float(rec.payload.get("x", 0.0)), float(rec.payload.get("y", 0.0)), g_net))
+                    net_flags.append((_safe_float(rec.payload.get("x")), _safe_float(rec.payload.get("y")), g_net))
                 continue
 
             raw_comp_records.append(rec)
@@ -542,8 +558,8 @@ def parse_eprj3_project(project_dir: str | Path) -> ParsedProject:
                 lg = str(rec.payload.get("lineGroup") or "")
                 if not lg:
                     continue
-                p1 = _quant_pt(float(rec.payload.get("startX", 0.0)), float(rec.payload.get("startY", 0.0)))
-                p2 = _quant_pt(float(rec.payload.get("endX", 0.0)), float(rec.payload.get("endY", 0.0)))
+                p1 = _quant_pt(_safe_float(rec.payload.get("startX")), _safe_float(rec.payload.get("startY")))
+                p2 = _quant_pt(_safe_float(rec.payload.get("endX")), _safe_float(rec.payload.get("endY")))
                 uf.union(p1, p2)
                 uf.union(p1, ("LG", lg))
                 line_segments.append((p1, p2, lg))
@@ -606,9 +622,9 @@ def parse_eprj3_project(project_dir: str | Path) -> ParsedProject:
             dev_name_obj = _parse_json_maybe(wire_attrs.get("DeviceName"))
             fp_name_obj = _parse_json_maybe(wire_attrs.get("FootprintName"))
 
-            cx = float(rec.payload.get("x", 0.0))
-            cy = float(rec.payload.get("y", 0.0))
-            rotation = float(rec.payload.get("rotation", 0.0))
+            cx = _safe_float(rec.payload.get("x"))
+            cy = _safe_float(rec.payload.get("y"))
+            rotation = _safe_float(rec.payload.get("rotation"))
 
             # Connected nets: explicit attribute + wire cluster proximity (<= 65 units) + adjacent power flags (<= 45 units)
             connected_nets: set[str] = set()

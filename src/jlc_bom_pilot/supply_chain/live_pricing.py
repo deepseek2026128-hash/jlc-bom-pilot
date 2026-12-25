@@ -17,6 +17,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -51,7 +52,7 @@ def default_usd_to_cny() -> float:
     if raw:
         try:
             val = float(raw)
-            if val > 0:
+            if math.isfinite(val) and val > 0:
                 return val
         except ValueError:
             pass
@@ -95,7 +96,7 @@ def parse_jlcsearch_price_tiers(price_raw: Any, usd_to_cny: float = DEFAULT_USD_
     if ":" not in text:
         try:
             usd = float(text)
-            if usd >= 0:
+            if math.isfinite(usd) and usd >= 0:
                 return [{"min_qty": 1, "unit_price_usd": round(usd, 6), "unit_price_cny": round(usd * usd_to_cny, 6)}]
         except ValueError:
             return []
@@ -113,7 +114,7 @@ def parse_jlcsearch_price_tiers(price_raw: Any, usd_to_cny: float = DEFAULT_USD_
             usd = float(price_part.strip())
         except ValueError:
             continue
-        if usd < 0:
+        if not math.isfinite(usd) or usd < 0:
             continue
         tiers_by_qty[min_qty] = {
             "min_qty": min_qty,
@@ -142,7 +143,7 @@ def parse_lcsc_price_tiers(price_list: Any, usd_to_cny: float = DEFAULT_USD_TO_C
             usd = float(usd_raw)
         except (ValueError, TypeError):
             continue
-        if usd < 0:
+        if not math.isfinite(usd) or usd < 0:
             continue
         tiers_by_qty[min_qty] = {
             "min_qty": min_qty,
@@ -169,7 +170,8 @@ def select_unit_price_cny(
         else:
             break
     try:
-        return float(chosen["unit_price_cny"])
+        val = float(chosen["unit_price_cny"])
+        return val if math.isfinite(val) and val >= 0 else fallback_price_cny
     except (KeyError, ValueError, TypeError):
         return fallback_price_cny
 

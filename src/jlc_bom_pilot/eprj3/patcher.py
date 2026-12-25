@@ -55,6 +55,28 @@ def create_backup(project_dir: str | Path) -> Path:
     return backup_root
 
 
+def resolve_backup_snapshot(project_dir: str | Path, backup_id: str | None = None) -> Path:
+    """Safely resolve a backup snapshot directory under `.jlc_bom_pilot_backup` with path traversal guard."""
+    root = resolve_project_dir(project_dir)
+    backup_root = (root / ".jlc_bom_pilot_backup").resolve()
+    if not backup_root.exists():
+        raise FileNotFoundError(f"No backups found under {backup_root}")
+    snaps = sorted([p for p in backup_root.iterdir() if p.is_dir()], reverse=True)
+    if not snaps:
+        raise FileNotFoundError(f"Backup directory is empty: {backup_root}")
+    if not backup_id:
+        return snaps[0]
+    bid = str(backup_id).strip()
+    if not bid or "/" in bid or "\\" in bid or bid in {".", ".."} or ".." in bid:
+        raise ValueError(f"Invalid backup_id '{backup_id}': must be a single snapshot folder name")
+    target = (backup_root / bid).resolve()
+    if target.parent != backup_root:
+        raise ValueError(f"Unsafe backup_id path traversal rejected: '{backup_id}'")
+    if not target.exists() or not target.is_dir():
+        raise FileNotFoundError(f"Backup '{bid}' not found under {backup_root}")
+    return target
+
+
 def rollback_backup(project_dir: str | Path, backup_dir: str | Path) -> list[str]:
     """Restore all backed-up files byte-for-byte."""
     root = resolve_project_dir(project_dir)

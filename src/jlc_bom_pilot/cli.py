@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from jlc_bom_pilot.agent.optimizer import BomOptimizationAgent, _simulate_post_c
 from jlc_bom_pilot.eda.client import EasyEdaCliClient
 from jlc_bom_pilot.eprj3.archive import is_epro2_archive, open_project_workspace, pack_epro2, resolve_project_dir
 from jlc_bom_pilot.eprj3.parser import parse_eprj3_project
-from jlc_bom_pilot.eprj3.patcher import rollback_backup
+from jlc_bom_pilot.eprj3.patcher import resolve_backup_snapshot, rollback_backup
 from jlc_bom_pilot.eprj3.validator import verify_project_after_patch
 from jlc_bom_pilot.llm.providers import list_configured_providers
 from jlc_bom_pilot.mcp.server import serve_stdio
@@ -111,8 +112,8 @@ def cmd_audit(args: argparse.Namespace) -> int:
 def _build_policy_from_args(args: argparse.Namespace, project_dir: str | None = None) -> OptimizationPolicy:
     policy = OptimizationPolicy.load_from_project(project_dir) if project_dir else OptimizationPolicy()
     if getattr(args, "derating", None) is not None:
-        if args.derating < 1.0:
-            raise ValueError("--derating must be >= 1.0")
+        if not math.isfinite(args.derating) or args.derating < 1.0:
+            raise ValueError("--derating must be finite and >= 1.0")
         policy.rail_derating_factor = float(args.derating)
     if getattr(args, "min_stock", None) is not None:
         if args.min_stock < 0:
@@ -246,19 +247,17 @@ def cmd_rollback(args: argparse.Namespace) -> int:
         return 1
     root = resolve_project_dir(args.project_dir)
     backup_root = root / ".jlc_bom_pilot_backup"
-    if not backup_root.exists():
-        _print_json({"ok": False, "error": f"No backups found under {backup_root}"})
-        return 1
-    snaps = sorted([p for p in backup_root.iterdir() if p.is_dir()], reverse=True)
     if args.list:
-        _print_json({"ok": True, "backups": [p.name for p in snaps]})
+        if not backup_root.exists():
+            _print_json({"ok": False, "error": f"No backups found under {backup_root}"})
+            return 1
+        snaps = sorted([p.name for p in backup_root.iterdir() if p.is_dir()], reverse=True)
+        _print_json({"ok": True, "backups": snaps})
         return 0
-    if not snaps:
-        _print_json({"ok": False, "error": "Backup directory is empty"})
-        return 1
-    target = (backup_root / args.backup_id) if args.backup_id else snaps[0]
-    if not target.exists():
-        _print_json({"ok": False, "error": f"Backup '{args.backup_id}' not found"})
+    try:
+        target = resolve_backup_snapshot(root, args.backup_id)
+    except (FileNotFoundError, ValueError) as exc:
+        _print_json({"ok": False, "error": str(exc)})
         return 1
     restored = rollback_backup(root, target)
     _print_json({"ok": True, "backup_used": target.name, "restored_files": restored})
@@ -294,6 +293,9 @@ def cmd_init_policy(args: argparse.Namespace) -> int:
 
 
 def cmd_demo(args: argparse.Namespace) -> int:
+    if args.qty < 1:
+        print("Error: --qty must be >= 1", file=sys.stderr)
+        return 2
     import shutil
     import tempfile
 
@@ -364,6 +366,9 @@ def cmd_demo(args: argparse.Namespace) -> int:
 
 
 def cmd_catalog_search(args: argparse.Namespace) -> int:
+    if args.limit < 1:
+        print("Error: --limit must be >= 1", file=sys.stderr)
+        return 2
     catalog = PartCatalog(use_live=args.live, use_live_pricing=args.live_price)
     if args.live:
         parts = catalog.live_search_keywords([args.query], limit=args.limit)

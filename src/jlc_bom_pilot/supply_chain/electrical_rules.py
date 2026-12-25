@@ -119,6 +119,11 @@ def parse_resistance_ohms(text: str) -> float | None:
     if m_unit:
         return _scale_ohms(float(m_unit.group(1)), m_unit.group(2))
 
+    # 5. Leading-R decimal shorthand only when entire value is e.g. 'R47' (0.47Ω) or 'R05' (0.05Ω)
+    m_lead_r = re.fullmatch(r"\s*[Rr](\d{1,3})\s*", raw)
+    if m_lead_r:
+        return float(f"0.{m_lead_r.group(1)}")
+
     # 5. Pure bare number only (e.g. "100" or "4700")
     m_bare = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*", raw)
     if m_bare:
@@ -173,7 +178,7 @@ def parse_labeled_current_a(text: str, labels: tuple[str, ...]) -> float | None:
 
 
 def parse_capacitance_farads(text: str) -> float | None:
-    """Parse capacitance strings like '100nF', '0.1uF', '10µF', '22pF', '4.7uF', or shorthand '100n', '0.1u', '22p'."""
+    """Parse capacitance strings like '100nF', '0.1uF', '10µF', '22pF', '4u7', '2n2', '100n', '0.1u'."""
     if not text:
         return None
     s = text.strip().replace("µ", "u").replace("μ", "u")
@@ -182,6 +187,13 @@ def parse_capacitance_farads(text: str) -> float | None:
         val = float(m.group(1))
         prefix = (m.group(2) or "").lower()
         mult = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "m": 1e-3, "": 1.0}[prefix]
+        return val * mult
+    # Infix capacitor notation: '4u7', '2n2', '4p7'
+    m_infix = re.search(r"(?<![A-Za-z0-9])(\d+)([pPnNuU])(\d+)(?![A-Za-z0-9])", s)
+    if m_infix:
+        val = float(f"{m_infix.group(1)}.{m_infix.group(3)}")
+        prefix = m_infix.group(2).lower()
+        mult = {"p": 1e-12, "n": 1e-9, "u": 1e-6}[prefix]
         return val * mult
     # Common schematic shorthand without trailing 'F': '100n', '0.1u', '22p' (excludes 'm' to avoid '5mm')
     m_short = re.search(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*([pPnNuU])(?![A-Za-z0-9%])", s)

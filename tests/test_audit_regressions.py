@@ -275,6 +275,142 @@ class TestAuditRegressions(unittest.TestCase):
         obj = extract_json_object('```JSON\n{"decisions": []}\n```')
         self.assertEqual(obj, {"decisions": []})
 
+    def test_fuzz_security_and_boundary_invariants(self) -> None:
+        import zipfile
+        from jlc_bom_pilot.agent.optimizer import render_markdown_report
+        from jlc_bom_pilot.eprj3.archive import pack_epro2
+        from jlc_bom_pilot.eprj3.parser import parse_eprj3_project, parse_v3_line
+        from jlc_bom_pilot.eprj3.patcher import resolve_backup_snapshot
+        from jlc_bom_pilot.supply_chain.cost_model import compute_cost_breakdown
+        from jlc_bom_pilot.supply_chain.electrical_rules import parse_capacitance_farads
+        from jlc_bom_pilot.supply_chain.live_pricing import parse_jlcsearch_price_tiers, parse_lcsc_price_tiers
+
+        # 1. Rollback backup_id path traversal must be rejected in helper, CLI, and MCP
+        with tempfile.TemporaryDirectory() as td:
+            proj = Path(td) / "proj"
+            (proj / ".jlc_bom_pilot_backup" / "20261225T000000Z").mkdir(parents=True)
+            outside = Path(td) / "outside_secret"
+            outside.mkdir()
+            (outside / "pwned.txt").write_text("bad", encoding="utf-8")
+
+            with self.assertRaises(ValueError):
+                resolve_backup_snapshot(proj, "../../outside_secret")
+            with self.assertRaises(ValueError):
+                resolve_backup_snapshot(proj, "../outside_secret")
+            resp_mcp = handle_jsonrpc_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 20,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "jlc_bom_rollback",
+                        "arguments": {"project_dir": str(proj), "backup_id": "../../outside_secret"},
+                    },
+                }
+            )
+            self.assertTrue(resp_mcp["result"]["isError"])
+            self.assertFalse((proj / "pwned.txt").exists())
+
+            # 2. pack_epro2 targeting a file inside source_dir must NOT include itself recursively
+            (proj / "sample.txt").write_text("ok", encoding="utf-8")
+            self_zip = proj / "nested_out.epro2"
+            pack_epro2(proj, self_zip)
+            with zipfile.ZipFile(self_zip, "r") as zf:
+                self.assertNotIn("nested_out.epro2", zf.namelist())
+                self.assertIn("sample.txt", zf.namelist())
+
+        # 3. MCP strictly rejects board_qty <= 0 and invalid policy parameters
+        for bad_qty in (0, -3):
+            r_aud = handle_jsonrpc_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 21,
+                    "method": "tools/call",
+                    "params": {"name": "jlc_bom_audit", "arguments": {"project_dir": str(CASE1), "board_qty": bad_qty}},
+                }
+            )
+            self.assertTrue(r_aud["result"]["isError"])
+            r_opt = handle_jsonrpc_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 22,
+                    "method": "tools/call",
+                    "params": {"name": "jlc_bom_optimize", "arguments": {"project_dir": str(CASE1), "board_qty": bad_qty}},
+                }
+            )
+            self.assertTrue(r_opt["result"]["isError"])
+
+        with self.assertRaises(ValueError):
+            compute_cost_breakdown([], {}, board_qty=0)
+
+        # 4. OptimizationPolicy rejects unsafe/corrupt settings
+        with self.assertRaises(ValueError):
+            OptimizationPolicy(rail_derating_factor=0.5)
+        with self.assertRaises(ValueError):
+            OptimizationPolicy(rail_derating_factor=float("nan"))
+        with self.assertRaises(ValueError):
+            OptimizationPolicy(min_stock=-1)
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / ".jlc-bom-pilot.json").write_text("{corrupt", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                OptimizationPolicy.load_from_project(td)
+
+        # 5. parse_v3_line rejects non-dict outer & non-int ticket cleanly with ValueError; null coords survive
+        with self.assertRaises(ValueError):
+            parse_v3_line("[]||{}|", 1)
+        with self.assertRaises(ValueError):
+            parse_v3_line('{"type":"ATTR","id":"1","ticket":"bad"}||{}|', 1)
+
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "null_coords.esch2"
+            p.write_text(
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE","uuid":"u1","client":"c1"}|\n'
+                '{"type":"COMPONENT","id":"e1","ticket":2}||{"x":null,"y":null,"rotation":null,"attrs":{}}|\n'
+                '{"type":"ATTR","id":"a1","ticket":3}||{"parentId":"e1","key":"Designator","value":"R1"}|\n'
+                '{"type":"ATTR","id":"a2","ticket":4}||{"parentId":"e1","key":"Value","value":"R47"}|\n',
+                encoding="utf-8",
+            )
+            parsed_null = parse_eprj3_project(td)
+            self.assertEqual(len(parsed_null.components), 1)
+            self.assertEqual(parsed_null.components[0].x, 0.0)
+            self.assertEqual(parsed_null.components[0].rotation, 0.0)
+
+        # 6. NaN / inf prices are filtered out in live_pricing parsers
+        self.assertEqual(parse_jlcsearch_price_tiers("1-:NaN,10-:inf,100-:-1"), [])
+        self.assertEqual(parse_lcsc_price_tiers([{"ladder": 1, "usdPrice": float("nan")}]), [])
+
+        # 7. Unclosed <think> block never leaks internal reasoning JSON
+        with self.assertRaises(ValueError):
+            extract_json_object('<think>partial reasoning {"decisions": [{"designator": "R1"}]}')
+
+        # 8. IEC infix passive notations & safe boundary on R0402
+        self.assertAlmostEqual(parse_resistance_ohms("R47") or 0.0, 0.47, places=6)
+        self.assertAlmostEqual(parse_resistance_ohms("R05") or 0.0, 0.05, places=6)
+        self.assertEqual(parse_resistance_ohms("R0402 10kΩ"), 10000.0)
+        self.assertAlmostEqual(parse_capacitance_farads("4u7") or 0.0, 4.7e-6, places=12)
+        self.assertAlmostEqual(parse_capacitance_farads("2n2") or 0.0, 2.2e-9, places=14)
+        self.assertAlmostEqual(parse_capacitance_farads("4p7") or 0.0, 4.7e-12, places=16)
+
+        # 9. Consolidation ignores empty-package components
+        c_nopkg1 = BomComponent(
+            primitive_id="p1", unique_id="g1", designator="R1", sheet_path="s", doc_uuid="d1",
+            name="10k", value="10k", package="", footprint_name="", lcsc_part="C11111",
+            manufacturer="A", manufacturer_part="A", jlc_part_class="Extended Part", component_category="resistor",
+        )
+        c_nopkg2 = BomComponent(
+            primitive_id="p2", unique_id="g2", designator="R2", sheet_path="s", doc_uuid="d1",
+            name="10k", value="10k", package="", footprint_name="", lcsc_part="C22222",
+            manufacturer="B", manufacturer_part="B", jlc_part_class="Extended Part", component_category="resistor",
+        )
+        self.assertEqual(find_consolidation_groups([c_nopkg1, c_nopkg2]), [])
+
+        # 10. Markdown report escapes pipe characters inside cells
+        agent = BomOptimizationAgent(provider="deterministic", use_live_eda=False)
+        dry = agent.optimize(CASE1, board_qty=5, apply=False)
+        dry.proposals[0].reason = "A | B\nC"
+        md = render_markdown_report(dry)
+        self.assertIn("A \\| B C", md)
+
 
 if __name__ == "__main__":
     unittest.main()

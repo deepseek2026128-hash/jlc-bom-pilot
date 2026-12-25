@@ -73,4 +73,4 @@
   8. MiniMax (`MiniMax-M1` / `abab6.5s-chat`)
   9. ByteDance Doubao (`doubao-seed-1-6`)
   10. xAI (`grok-3-mini` / `grok-3`)
-- 提供 `eval/run_matrix.py` 对同一组 3 个 `.eprj3` 工程批量实测并输出带时间戳、Trace 哈希、安全门禁通过率、降本指标和 Token 耗时的 `COMPATIBILITY_REPORT.md`。
+- 提供 `eval/run_matrix.py` 对同一组 4 个 `.eprj3` 工程批量实测并输出带时间戳、Trace 哈希、安全门禁通过率、降本指标和 Token 耗时的 `COMPATIBILITY_REPORT.md`；并在 `docs/real-world-case-study.md` 归档 4 个真实公开复杂 `.epro2` / `.eprj3` 工程及 `--live-price` 实时库存阶梯价实测验证。

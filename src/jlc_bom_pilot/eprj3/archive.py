@@ -50,6 +50,8 @@ def pack_epro2(source_dir: Path, output_archive: Path) -> Path:
         for item in sorted(src.rglob("*")):
             if not item.is_file():
                 continue
+            if item.resolve() == out:
+                continue
             if ".jlc_bom_pilot_backup" in item.parts:
                 continue
             rel = item.relative_to(src).as_posix()

@@ -7,15 +7,16 @@ and any MCP-compatible host Agent to invoke JLC-BOM-Pilot tools natively.
 from __future__ import annotations
 
 import json
+import math
 import sys
 from typing import Any
 
 from jlc_bom_pilot import __version__
 from jlc_bom_pilot.agent.optimizer import BomOptimizationAgent, render_markdown_report
 from jlc_bom_pilot.eda.client import EasyEdaCliClient
-from jlc_bom_pilot.eprj3.archive import open_project_workspace, pack_epro2, resolve_project_dir
+from jlc_bom_pilot.eprj3.archive import is_epro2_archive, open_project_workspace, pack_epro2, resolve_project_dir
 from jlc_bom_pilot.eprj3.parser import parse_eprj3_project
-from jlc_bom_pilot.eprj3.patcher import rollback_backup
+from jlc_bom_pilot.eprj3.patcher import resolve_backup_snapshot, rollback_backup
 from jlc_bom_pilot.eprj3.validator import verify_project_after_patch
 from jlc_bom_pilot.models import OptimizationPolicy
 from jlc_bom_pilot.reporting import export_jlc_smt_bom_csv
@@ -133,14 +134,20 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         }
 
     if name == "jlc_bom_audit":
+        board_qty = int(arguments.get("board_qty", 5))
+        if board_qty < 1:
+            raise ValueError(f"board_qty must be >= 1, got {board_qty}")
         agent = BomOptimizationAgent(
             use_live_eda=bool(arguments.get("live_eda", False)),
             use_live_pricing=bool(arguments.get("live_pricing", False)),
         )
         with open_project_workspace(arguments["project_dir"]) as (work_dir, _is_epro2, _out_epro2):
-            return agent.audit(work_dir, board_qty=int(arguments.get("board_qty", 5)))
+            return agent.audit(work_dir, board_qty=board_qty)
 
     if name == "jlc_bom_optimize":
+        board_qty = int(arguments.get("board_qty", 5))
+        if board_qty < 1:
+            raise ValueError(f"board_qty must be >= 1, got {board_qty}")
         with open_project_workspace(
             arguments["project_dir"], repack_output=arguments.get("output_epro2")
         ) as (work_dir, is_epro2, out_epro2):
@@ -149,9 +156,15 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 extra_locks = [str(x).strip() for x in arguments["locked_designators"] if str(x).strip()]
                 policy.locked_designators = sorted(set(policy.locked_designators + extra_locks))
             if arguments.get("min_stock") is not None:
-                policy.min_stock = int(arguments["min_stock"])
+                ms = int(arguments["min_stock"])
+                if ms < 0:
+                    raise ValueError(f"min_stock must be >= 0, got {ms}")
+                policy.min_stock = ms
             if arguments.get("rail_derating_factor") is not None:
-                policy.rail_derating_factor = float(arguments["rail_derating_factor"])
+                df = float(arguments["rail_derating_factor"])
+                if not math.isfinite(df) or df < 1.0:
+                    raise ValueError(f"rail_derating_factor must be finite and >= 1.0, got {df}")
+                policy.rail_derating_factor = df
             agent = BomOptimizationAgent(
                 provider=str(arguments.get("provider", "deterministic")),
                 model=arguments.get("model"),
@@ -161,7 +174,7 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             )
             res = agent.optimize(
                 work_dir,
-                board_qty=int(arguments.get("board_qty", 5)),
+                board_qty=board_qty,
                 apply=bool(arguments.get("apply", False)),
             )
             packed_path = None
@@ -185,6 +198,8 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         live = bool(arguments.get("live_eda", False))
         live_pricing = bool(arguments.get("live_pricing", False))
         limit = int(arguments.get("limit", 5))
+        if limit < 1:
+            raise ValueError(f"limit must be >= 1, got {limit}")
         q = str(arguments["query"]).strip()
         catalog = PartCatalog(use_live=live, use_live_pricing=live_pricing)
         if live:
@@ -210,12 +225,10 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return export_jlc_smt_bom_csv(parsed.components, arguments["output_path"])
 
     if name == "jlc_bom_rollback":
+        if is_epro2_archive(arguments["project_dir"]):
+            raise ValueError("Source .epro2 archives are never modified in place; rollback applies to .eprj3 directories.")
         root = resolve_project_dir(arguments["project_dir"])
-        broot = root / ".jlc_bom_pilot_backup"
-        snaps = sorted([p for p in broot.iterdir() if p.is_dir()], reverse=True) if broot.exists() else []
-        if not snaps:
-            raise ValueError(f"No backups available under {broot}")
-        target = (broot / arguments["backup_id"]) if arguments.get("backup_id") else snaps[0]
+        target = resolve_backup_snapshot(root, arguments.get("backup_id"))
         restored = rollback_backup(root, target)
         return {"ok": True, "backup_used": target.name, "restored_files": restored}
 
