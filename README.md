@@ -61,7 +61,7 @@ EDA 底座: .eprj3 V3 日志解析器 + ticket+1 增量回写器 (Unique ID/网�
 ### 1. 安装（无需编译，无第三方依赖）
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/deepseek2026128-hash/jlc-bom-pilot.git
 cd jlc-bom-pilot
 pip install -e .
 # 若不方便 pip install，直接设置 PYTHONPATH=src 即可用 python -m jlc_bom_pilot 运行
