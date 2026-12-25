@@ -47,3 +47,18 @@
 - **新增生产级工程策略引擎（`OptimizationPolicy`）**：
   - 支持项目级 `.jlc-bom-pilot.json` 与 CLI 参数 `--lock`（位号锁）、`--protect-net`（精密/射频网络锁）、`--min-stock`（最低库存门槛）、`--derating`（自定义高压降额倍数）。
 - **验证**：新增 `tests/test_audit_regressions.py`（10 项回归测试），全量 **30 项自动化测试** 100% 通过。
+
+## 2026-12-26 · Phase 5 — 易用性升级与 `.epro2` 归档直连
+- 新增 `src/jlc_bom_pilot/eprj3/archive.py`（含 zip-slip 路径穿越防护）、`jlc-bom-pilot demo` 一键全场景演示、`jlc-bom-pilot init-policy` 策略模板生成，以及 Windows 终端 UTF-8 自动重配与 OpenRouter 9 厂商评测模板。
+- 新增 `tests/test_ux_and_epro2.py`，全量 **34 项测试** 通过并推送至 GitHub Actions CI 全绿。
+
+## 2026-12-26 · Phase 6 — 实时立创库存/阶梯价引擎（24h 缓存）& 真实复杂 `.epro2`/`.eprj3` 工程深度实测加固（v0.2.0）
+- **实时立创/JLCPCB 库存与阶梯价引擎（`src/jlc_bom_pilot/supply_chain/live_pricing.py`）**：
+  - 零第三方依赖双后端并发客户端：优先查询 `jlcsearch.tscircuit.com`（返回 JLCPCB 实时库存、阶梯 USD 单价表、`is_basic`/`is_preferred` 标识），未命中时自动降级查询立创官方 `wmsc.lcsc.com` 产品详情接口；
+  - 内置 **24 小时原子落盘 JSON 本地缓存**（`~/.cache/jlc-bom-pilot/pricing_cache.json`，损坏自动恢复）与断网静默回退机制，保证离线与 CI 100% 确定性；
+  - `cost_model.py` 与多批量成本曲线升级为按 `board_qty × 单板用量` 命中真实阶梯价档位；全 CLI 命令及 MCP Server 同步支持 `--live-price` / `live_pricing`。
+- **4 个真实公开复杂硬件工程端到端实战与 10 项高危格式/安全缺陷修复**：
+  - 拉取并实测官方 `easyeda/easyeda-eprj3-format` 样例及 3 个真实社区复杂 `.epro2`（`StSandwich/NUEDC` 227 器件 / 10 图页、`MC-XiaoHei/KyberLink` 136 器件 / 6 图页、`gotthardp/entrylens` 74 器件 / 3 图页）；
+  - 一次性攻克真实 `.epro2` 的 `*.epru` + `project2.json` 布局、`|||` / `||` 空删除记录、`DELETE_DOC` 整页删除、`ATTR value: null` 继承、`DeviceName: null` 崩溃、末行缺失 `|`、无标签导线 + `Global Net Name` 电源符号并查集轨压传播，以及老版本存量错误的 `lceda-pro format validate` 差分基线校验；
+  - 逐条人工核查真实替换清单并加固安全门禁：`R08` 强制验证已知 LDO 引脚族（成功拦截精密电压基准 `C36658` 误替 `XC6206`），`R09` 增补二极管子类型（Zener/TVS/Schottky）与 MOSFET N/P 沟道硬拦截，`classify_component` 隔离电位器/热敏/电解/开关/连接器，并修复 `_simulate_post_components` 多图页复合键碰撞与 `live-optimize` 策略锁遗漏。
+- **验证**：新增 `tests/test_real_epro2_and_pricing.py`（10 项专项测试），全量 **44/44 项自动化测试** 100% 通过；4 个真实外部工程均以 **新增 0 Error** 通过官方 `lceda-pro format validate` 与重打包回读验证（详见 [`docs/real-world-case-study.md`](real-world-case-study.md)）。

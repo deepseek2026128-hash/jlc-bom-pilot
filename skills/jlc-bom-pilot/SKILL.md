@@ -20,21 +20,21 @@ description: 面向嘉立创 EDA (.eprj3 & CLI) 与立创供应链的 AI BOM 降
    ```
    确认 `lceda-pro` 本地桥接状态与已配置的模型厂商。
 
-2. **非侵入式审计（先看账单与风险）**
+2. **非侵入式审计（先看账单与风险；支持 `.eprj3` 目录/文件及 `.epro2` 压缩包）**
    ```bash
-   jlc-bom-pilot audit <project_dir> --qty 5 --live
+   jlc-bom-pilot audit <project_path> --qty 5 --live-price
    ```
-   向用户汇报当前基础库覆盖率、扩展库独立料号数、SMT 换料费、缺货/伪编号风险以及高压电源轨保护点。
+   向用户汇报当前基础库覆盖率、扩展库独立料号数、SMT 换料费、实时库存与阶梯价（带 24h 本地缓存）、缺货/伪编号风险以及高压电源轨保护点。
 
 3. **预演优化方案（Dry-Run）**
    ```bash
-   jlc-bom-pilot optimize <project_dir> --qty 5 --provider <vendor> --live
+   jlc-bom-pilot optimize <project_path> --qty 5 --provider <vendor> --live --live-price
    ```
    检查逐器件替换方案、确定性电气安全门禁拦截记录以及预计节省金额。
 
 4. **安全回写与闭环验证（Apply + Dual-Gate Verify）**
    ```bash
-   jlc-bom-pilot optimize <project_dir> --qty 5 --provider <vendor> --live --apply --output-report bom_report.md
+   jlc-bom-pilot optimize <project_path> --qty 5 --provider <vendor> --live --live-price --apply --output-html bom_report.html --export-bom bom_jlc.csv
    ```
    - 自动创建 `.jlc_bom_pilot_backup/<timestamp>/` 快照；
    - 按 EasyEDA Pro V3 日志 `ticket+1` 规则增量回写，100% 保留 `Unique ID`、位号、坐标与网表；

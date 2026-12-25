@@ -21,12 +21,14 @@
 
 ### JLC-BOM-Pilot 亮点总览
 - **零第三方重依赖**（纯 Python 3.10+ 标准库），1 秒安装，跨平台即开即用；
-- **物理感知电气安全门禁（`R01~R10`）**：自动从原理图导线网络推断电源轨电压（`VBUS_20V`、`VIN_24V` 等），执行 **1.5× 轨压降额**、**介质等级不降级（C0G > X7R > X5R > Y5V）**、**MLCC DC-Bias 预警**、**电阻热功率 $V^2/R$ 预警**、**二极管/MOSFET 电压与电流 SOA 校验**、**LDO 引脚族与电流校验**、**拦截 `C99` 伪编号**，并在模型选错时触发 **ReAct 自纠循环**；
+- **实时立创/JLCPCB 库存与阶梯价引擎（`--live-price`）**：内置零依赖 `LivePriceStockClient`（`jlcsearch` + `wmsc.lcsc.com` 双接口并发查询 + **24 小时原子落盘本地缓存** + 断网无缝降级），按 `5/20/100/500` 片真实阶梯价核算成本并自动发现基础库候选；
+- **真实复杂 `.epro2` / `.eprj3` 全格式兼容**：原生支持解包 `.eprj3`（`*.esch2`）与在线版/客户端导出的真实 `.epro2`（`*.epru` + `project2.json`），兼容 `|||` 删除语法、`DELETE_DOC` 删页、`value: null` 继承、电源符号导线图轨压传播，并已在 **4 个真实公开复杂工程（最大 227 颗器件 / 10 图页 / 15.8MB）** 上实测跑通（见 [`docs/real-world-case-study.md`](docs/real-world-case-study.md)）；
+- **物理感知电气安全门禁（`R01~R10`）**：自动从原理图导线网络推断电源轨电压（`VBUS_20V`、`VIN_24V`、`+5V` 等），执行 **1.5× 轨压降额**、**介质等级不降级（C0G > X7R > X5R > Y5V）**、**MLCC DC-Bias 预警**、**电阻热功率 $V^2/R$ 预警**、**二极管子类型与电流/耐压 SOA**、**MOSFET N/P 沟道极性校验**、**LDO 严格引脚族校验**、**电位器/电解电容隔离**、**拦截 `C99` 伪编号**，并在模型选错时触发 **ReAct 自纠循环**；
 - **双通道原生 EDA 深度闭环（实测 `lceda-pro` v4.1.140）**：
-  - **离线/文件通道**：确定性 `.eprj3` V3 日志解析 + `ticket+1` 增量回写 + 自动快照备份与一键 `rollback` + 官方 `lceda-pro format validate`（0 Error, 0 Warning）；
+  - **离线/文件通道**：确定性 V3 日志解析 + `ticket+1` 增量回写 + 自动快照备份与一键 `rollback` + 官方 `lceda-pro format validate` 差分校验（新增 0 Error）；
   - **在线实时会话通道（`live-optimize`）**：直连当前打开的嘉立创 EDA 桌面客户端，攻克原生 `replace` 对跨厂家符号外框 >5% 容差返回 `REPLACE_REJECTED` 的真实工程痛点，实现**两段式安全替换**（`replace` → 剥离 9 个结构保留键的 `update`），100% 保留 `Unique ID` 与网表，并联动 `eda.sch_Drc.check` 与 `eda.pcb_Document.importChanges` + `pcb_Drc.checkDetailed`；
-- **工程交付一键就绪**：自动生成**深色交互式单文件 HTML 可视化仪表盘**（含 5/20/100/500 片多批量成本曲线、安全门禁拦截审计、可搜索筛选明细表）+ **嘉立创 SMT 标准分组 BOM CSV**；
-- **全生态宿主兼容 & 10 家全球模型厂商矩阵**：CLI + 标准 **MCP Server（7 个工具）** + 通用 **Agent Skill**（兼容 Antigravity / Claude Code / Cursor / Codex / OpenClaw / Trae / Windsurf）+ `eval/run_matrix.py` 一键同任务评测。
+- **工程交付一键就绪**：自动生成**深色交互式单文件 HTML 可视化仪表盘**（含 5/20/100/500 片多批量阶梯成本曲线、安全门禁拦截审计、可搜索筛选明细表）+ **嘉立创 SMT 标准分组 BOM CSV**；
+- **全生态宿主兼容 & 10 家全球模型厂商矩阵**：CLI + 标准 **MCP Server（7 个工具，全面支持 `.epro2`/`.eprj3` 与 `live_pricing`）** + 通用 **Agent Skill**（兼容 Antigravity / Claude Code / Cursor / Codex / OpenClaw / Trae / Windsurf）+ `eval/run_matrix.py` 一键同任务评测。
 
 ---
 
@@ -41,6 +43,17 @@
 | `examples/case3_sensor_hub_shortage` | 工业传感器采集板：**缺货平替 + `C99` 伪编号拦截 + 3合1合并** | 1 起 | 5 项 | **0** | **0.0% → 88.9%** | **¥180 → ¥20** | **¥160.28** |
 | `examples/case4_motor_24v_driver` | 24V 直流电机驱动板：**24V 轨 (36V) + 肖特基 3A SOA + MOSFET** | 3 起 | 5 项 | **0** | **0.0% → 75.0%** | **¥160 → ¥40** | **¥122.06** |
 | **汇总（35 颗器件）** | **全部 4 个工程均通过 `lceda-pro format validate` (0 Error, 0 Warning)** | **9 起烧板风险** | **27 项拦截** | **0（零隐患）** | — | **累计省 ¥540** | **¥544.50** |
+
+### 真实公开复杂开源硬件 `.epro2` / `.eprj3` 实测（含实时立创库存与阶梯价 `--live-price`）
+
+> 完整实测与 10 项真实格式/安全排雷实录见 [`docs/real-world-case-study.md`](docs/real-world-case-study.md)。
+
+| 真实开源工程（GitHub 公开 `.epro2` / `.eprj3`） | 规模 | 实时价库解析率 | 基础库覆盖率 | SMT 换料费 (5片) | 5片综合节省 | 门禁拦截 | 官方 `format validate` |
+| :--- | :---: | :---: | :---: | :---: | ---: | :---: | :---: |
+| `StSandwich/NUEDC` 小车电源板（4子板/10图页） | **227 器件** / 167 网 | **114/114 (100%)** | **20.3% → 44.9%** | **¥2,120 → ¥1,240** | **¥900.56** | 56 项 | **PASS (0 新增 Error)** |
+| `MC-XiaoHei/KyberLink` 双网口核心板（6图页） | **136 器件** / 109 网 | **50/51 (98.0%)** | **11.8% → 38.2%** | **¥760 → ¥680** | **¥62.35** | 71 项 | **PASS (0 新增 Error)** |
+| `gotthardp/entrylens` 传感器板（零误伤压力测） | **74 器件** / 30 网 | **41/42 (97.6%)** | **70.3% → 70.3%** | ¥420 → ¥420 | ¥0.00 (0 误伤) | 36 项 | **PASS (0 新增 Error)** |
+| `easyeda/easyeda-eprj3-format` 官方样例（3图页+2仿真） | **12 器件** (过滤仿真) | **3/3 (100%)** | 0.0% → 0.0% | ¥60 → ¥60 | 低库存告警 | 0 | **PASS (0 新增 Error)** |
 
 ---
 
@@ -60,7 +73,7 @@ pip install -e .
 # 10 秒跑完全部 4 个内置 .eprj3 工程，输出降本与安全门禁拦截总表
 jlc-bom-pilot demo --no-eda-verify
 
-# 一键运行全部 34 项自动化验收测试（含 12 项审计回归 + .epro2 归档 + ReAct + MCP）
+# 一键运行全部 44 项自动化验收测试（含真实 .epro2/.epru + 实时阶梯价缓存 + 审计回归 + ReAct + MCP）
 # Windows PowerShell
 $env:PYTHONPATH="src"; python -m unittest discover -s tests -v
 # macOS / Linux
@@ -80,12 +93,12 @@ jlc-bom-pilot audit examples/case2_typec_pd_power --qty 5
 jlc-bom-pilot optimize examples/case2_typec_pd_power --qty 5 \
   --output-html report_case2.html --export-bom bom_case2_jlc.csv
 
-# 3) 支持直接优化立创在线版导出的 .epro2 压缩包（自动产出 *_optimized.epro2）
-jlc-bom-pilot optimize my_board.epro2 --apply --output-epro2 my_board_optimized.epro2
+# 3) 支持直接优化真实 .epro2 压缩包并拉取实时立创库存与阶梯价（带 24h 本地缓存，自动产出 *_optimized.epro2）
+jlc-bom-pilot optimize my_board.epro2 --live-price --apply --output-epro2 my_board_optimized.epro2 --output-html report.html
 
-# 4) 开启实时立创库搜索 + 安全回写 .eprj3 + 工程策略锁（位号锁/精密网络锁/最低库存/降额倍数）
+# 4) 开启实时立创库搜索 + 实时价库 + 安全回写 .eprj3 + 工程策略锁（位号锁/精密网络锁/最低库存/降额倍数）
 jlc-bom-pilot init-policy examples/case1_esp32_iot_node
-jlc-bom-pilot optimize examples/case1_esp32_iot_node --live --apply --min-stock 1000 --derating 1.5
+jlc-bom-pilot optimize examples/case1_esp32_iot_node --live --live-price --apply --min-stock 1000 --derating 1.5
 
 # 5) 查看备份快照或一键字节级回滚
 jlc-bom-pilot rollback examples/case1_esp32_iot_node --list
@@ -146,6 +159,7 @@ python eval/run_matrix.py --config eval/models.openrouter.example.json --only-co
 
 ## 六、 文档与报告索引
 
+- 真实复杂开源硬件 `.epro2` / `.eprj3` 实测案例报告：[`docs/real-world-case-study.md`](docs/real-world-case-study.md)
 - 基线消融实验报告：[`ABLATION_REPORT.md`](ABLATION_REPORT.md)
 - 全球多模型兼容性实测报告：[`COMPATIBILITY_REPORT.md`](COMPATIBILITY_REPORT.md)
 - 交互式可视化报告示例：[`docs/sample_report_case2.html`](docs/sample_report_case2.html)
