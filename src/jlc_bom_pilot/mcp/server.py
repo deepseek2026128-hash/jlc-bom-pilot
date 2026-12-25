@@ -1,0 +1,214 @@
+"""Zero-dependency MCP (Model Context Protocol, JSON-RPC 2.0 over stdio) Server.
+
+Allows Google Antigravity, Claude Code, Cursor, Codex, OpenClaw, Trae, Windsurf,
+and any MCP-compatible host Agent to invoke JLC-BOM-Pilot tools natively.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from typing import Any
+
+from jlc_bom_pilot import __version__
+from jlc_bom_pilot.agent.optimizer import BomOptimizationAgent, render_markdown_report
+from jlc_bom_pilot.eda.client import EasyEdaCliClient
+from jlc_bom_pilot.eprj3.parser import parse_eprj3_project
+from jlc_bom_pilot.eprj3.validator import verify_project_after_patch
+from jlc_bom_pilot.supply_chain.catalog import PartCatalog
+
+MCP_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "jlc_bom_inspect",
+        "description": "Parse an EasyEDA Pro .eprj3 project and return all BOM components, nets, and inferred rail voltages.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_dir": {"type": "string", "description": "Path to .eprj3 project directory"}
+            },
+            "required": ["project_dir"],
+        },
+    },
+    {
+        "name": "jlc_bom_audit",
+        "description": "Audit JLCPCB SMT Extended feeder fees, Basic Part coverage, stock shortages, fake C99 IDs, and consolidation opportunities.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_dir": {"type": "string", "description": "Path to .eprj3 project directory"},
+                "board_qty": {"type": "integer", "default": 5},
+                "live_eda": {"type": "boolean", "default": False},
+            },
+            "required": ["project_dir"],
+        },
+    },
+    {
+        "name": "jlc_bom_optimize",
+        "description": "Run electrical-safety-gated BOM optimization (Basic Part upgrade, shortage replacement, consolidation) and optionally patch & verify the .eprj3 project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_dir": {"type": "string", "description": "Path to .eprj3 project directory"},
+                "board_qty": {"type": "integer", "default": 5},
+                "provider": {"type": "string", "default": "deterministic"},
+                "model": {"type": "string"},
+                "live_eda": {"type": "boolean", "default": False},
+                "apply": {"type": "boolean", "default": False},
+            },
+            "required": ["project_dir"],
+        },
+    },
+    {
+        "name": "jlc_bom_verify",
+        "description": "Validate .eprj3 V3 log structure, LF line endings, parent references, and official lceda-pro format validate.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_dir": {"type": "string", "description": "Path to .eprj3 project directory"}
+            },
+            "required": ["project_dir"],
+        },
+    },
+    {
+        "name": "jlc_catalog_search",
+        "description": "Search LCSC / JLCPCB Basic & Extended parts (supports live EasyEDA Pro CLI query or offline snapshot).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search keywords, e.g. '10k 0402 基础' or 'AMS1117-3.3'"},
+                "live_eda": {"type": "boolean", "default": False},
+                "limit": {"type": "integer", "default": 5},
+            },
+            "required": ["query"],
+        },
+    },
+]
+
+
+def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    if name == "jlc_bom_inspect":
+        parsed = parse_eprj3_project(arguments["project_dir"])
+        return {
+            "project_name": parsed.project_name,
+            "component_count": len(parsed.components),
+            "nets": sorted(parsed.nets),
+            "components": [c.to_dict() for c in parsed.components],
+        }
+
+    if name == "jlc_bom_audit":
+        agent = BomOptimizationAgent(use_live_eda=bool(arguments.get("live_eda", False)))
+        return agent.audit(arguments["project_dir"], board_qty=int(arguments.get("board_qty", 5)))
+
+    if name == "jlc_bom_optimize":
+        agent = BomOptimizationAgent(
+            provider=str(arguments.get("provider", "deterministic")),
+            model=arguments.get("model"),
+            use_live_eda=bool(arguments.get("live_eda", False)),
+        )
+        res = agent.optimize(
+            arguments["project_dir"],
+            board_qty=int(arguments.get("board_qty", 5)),
+            apply=bool(arguments.get("apply", False)),
+        )
+        out = res.to_dict()
+        out["markdown_report"] = render_markdown_report(res)
+        return out
+
+    if name == "jlc_bom_verify":
+        rep = verify_project_after_patch(
+            arguments["project_dir"],
+            eda_client=EasyEdaCliClient(),
+        )
+        return rep.to_dict()
+
+    if name == "jlc_catalog_search":
+        live = bool(arguments.get("live_eda", False))
+        limit = int(arguments.get("limit", 5))
+        q = str(arguments["query"]).strip()
+        catalog = PartCatalog(use_live=live)
+        if live:
+            parts = catalog.live_search_keywords([q], limit=limit)
+            return {"source": "live_lceda_cli", "count": len(parts), "parts": [p.to_dict() for p in parts]}
+        ql = q.lower().split()
+        matched = []
+        for p in catalog.parts_by_lcsc.values():
+            hay = f"{p.lcsc_part} {p.display_title} {p.value} {p.package} {p.jlc_part_class} {p.description}".lower()
+            if all(tok in hay or (tok == "基础" and "basic" in hay) for tok in ql):
+                matched.append(p.to_dict())
+        return {"source": "builtin_snapshot", "count": len(matched[:limit]), "parts": matched[:limit]}
+
+    raise ValueError(f"Unknown MCP tool: {name}")
+
+
+def handle_jsonrpc_request(request: dict[str, Any]) -> dict[str, Any] | None:
+    req_id = request.get("id")
+    method = request.get("method", "")
+    params = request.get("params") or {}
+
+    if method == "notifications/initialized":
+        return None
+
+    if method == "initialize":
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "jlc-bom-pilot", "version": __version__},
+            },
+        }
+
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": MCP_TOOLS}}
+
+    if method == "tools/call":
+        tool_name = str(params.get("name", ""))
+        tool_args = params.get("arguments") or {}
+        try:
+            data = handle_tool_call(tool_name, tool_args)
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2)}],
+                    "isError": False,
+                },
+            }
+        except Exception as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps({"error": str(exc)}, ensure_ascii=False)}],
+                    "isError": True,
+                },
+            }
+
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "error": {"code": -32601, "message": f"Method not found: {method}"},
+    }
+
+
+def serve_stdio() -> None:
+    """Run newline-delimited JSON-RPC 2.0 MCP server over stdin/stdout."""
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+            resp = handle_jsonrpc_request(req)
+            if resp is not None:
+                sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
+        except Exception as exc:
+            err = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": f"Parse/Internal error: {exc}"},
+            }
+            sys.stdout.write(json.dumps(err, ensure_ascii=False) + "\n")
+            sys.stdout.flush()

@@ -1,0 +1,344 @@
+"""Zero-dependency multi-vendor LLM client supporting 10+ global model vendors.
+
+Supported protocol families:
+- OpenAI Chat Completions compatible (OpenAI, DeepSeek, Qwen, GLM, Kimi, MiniMax, Doubao, xAI, OpenRouter)
+- Anthropic Messages API (Claude)
+- Google Gemini REST API (Gemini)
+- Deterministic local baseline (`deterministic`) for reproducible offline testing & baseline A/B
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+
+@dataclass(frozen=True)
+class ProviderSpec:
+    vendor: str
+    protocol: str  # "openai" | "anthropic" | "google" | "deterministic"
+    env_key: str
+    env_base_url: str
+    env_model: str
+    default_base_url: str
+    default_model: str
+
+
+PROVIDER_REGISTRY: dict[str, ProviderSpec] = {
+    "deterministic": ProviderSpec(
+        vendor="Deterministic Baseline",
+        protocol="deterministic",
+        env_key="",
+        env_base_url="",
+        env_model="",
+        default_base_url="",
+        default_model="rule-engine-v1",
+    ),
+    "openai": ProviderSpec(
+        vendor="OpenAI",
+        protocol="openai",
+        env_key="OPENAI_API_KEY",
+        env_base_url="OPENAI_BASE_URL",
+        env_model="OPENAI_MODEL",
+        default_base_url="https://api.openai.com/v1",
+        default_model="gpt-4o-mini",
+    ),
+    "anthropic": ProviderSpec(
+        vendor="Anthropic",
+        protocol="anthropic",
+        env_key="ANTHROPIC_API_KEY",
+        env_base_url="ANTHROPIC_BASE_URL",
+        env_model="ANTHROPIC_MODEL",
+        default_base_url="https://api.anthropic.com",
+        default_model="claude-3-5-sonnet-20241022",
+    ),
+    "google": ProviderSpec(
+        vendor="Google",
+        protocol="google",
+        env_key="GEMINI_API_KEY",
+        env_base_url="GEMINI_BASE_URL",
+        env_model="GEMINI_MODEL",
+        default_base_url="https://generativelanguage.googleapis.com/v1beta",
+        default_model="gemini-2.5-flash",
+    ),
+    "deepseek": ProviderSpec(
+        vendor="DeepSeek",
+        protocol="openai",
+        env_key="DEEPSEEK_API_KEY",
+        env_base_url="DEEPSEEK_BASE_URL",
+        env_model="DEEPSEEK_MODEL",
+        default_base_url="https://api.deepseek.com/v1",
+        default_model="deepseek-chat",
+    ),
+    "qwen": ProviderSpec(
+        vendor="Alibaba Qwen",
+        protocol="openai",
+        env_key="QWEN_API_KEY",
+        env_base_url="QWEN_BASE_URL",
+        env_model="QWEN_MODEL",
+        default_base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        default_model="qwen-plus",
+    ),
+    "glm": ProviderSpec(
+        vendor="Zhipu GLM",
+        protocol="openai",
+        env_key="GLM_API_KEY",
+        env_base_url="GLM_BASE_URL",
+        env_model="GLM_MODEL",
+        default_base_url="https://open.bigmodel.cn/api/paas/v4",
+        default_model="glm-4-plus",
+    ),
+    "kimi": ProviderSpec(
+        vendor="Moonshot Kimi",
+        protocol="openai",
+        env_key="KIMI_API_KEY",
+        env_base_url="KIMI_BASE_URL",
+        env_model="KIMI_MODEL",
+        default_base_url="https://api.moonshot.cn/v1",
+        default_model="moonshot-v1-32k",
+    ),
+    "minimax": ProviderSpec(
+        vendor="MiniMax",
+        protocol="openai",
+        env_key="MINIMAX_API_KEY",
+        env_base_url="MINIMAX_BASE_URL",
+        env_model="MINIMAX_MODEL",
+        default_base_url="https://api.minimax.chat/v1",
+        default_model="MiniMax-Text-01",
+    ),
+    "doubao": ProviderSpec(
+        vendor="ByteDance Doubao",
+        protocol="openai",
+        env_key="DOUBAO_API_KEY",
+        env_base_url="DOUBAO_BASE_URL",
+        env_model="DOUBAO_MODEL",
+        default_base_url="https://ark.cn-beijing.volces.com/api/v3",
+        default_model="doubao-1-5-pro-32k-250115",
+    ),
+    "xai": ProviderSpec(
+        vendor="xAI",
+        protocol="openai",
+        env_key="XAI_API_KEY",
+        env_base_url="XAI_BASE_URL",
+        env_model="XAI_MODEL",
+        default_base_url="https://api.x.ai/v1",
+        default_model="grok-3-mini",
+    ),
+    "openrouter": ProviderSpec(
+        vendor="OpenRouter",
+        protocol="openai",
+        env_key="OPENROUTER_API_KEY",
+        env_base_url="OPENROUTER_BASE_URL",
+        env_model="OPENROUTER_MODEL",
+        default_base_url="https://openrouter.ai/api/v1",
+        default_model="openai/gpt-4o-mini",
+    ),
+}
+
+
+def load_dotenv(env_path: str | Path = ".env") -> None:
+    """Minimal zero-dependency .env loader (does not overwrite existing env vars)."""
+    p = Path(env_path)
+    if not p.exists():
+        return
+    for raw in p.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        v = v.strip().strip('"').strip("'")
+        if k and v and k not in os.environ:
+            os.environ[k] = v
+
+
+def extract_json_object(text: str) -> dict[str, Any]:
+    """Robustly extract a JSON object from LLM text (handles markdown code fences)."""
+    raw = text.strip()
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw, re.DOTALL)
+    if fence:
+        raw = fence.group(1)
+    else:
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start != -1 and end != -1 and end > start:
+            raw = raw[start : end + 1]
+    obj = json.loads(raw)
+    if not isinstance(obj, dict):
+        raise ValueError("Expected top-level JSON object from LLM")
+    return obj
+
+
+@dataclass
+class LlmResponse:
+    provider: str
+    vendor: str
+    model: str
+    parsed: dict[str, Any]
+    raw_text: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    latency_ms: int = 0
+
+
+class MultiProviderLlmClient:
+    """Unified JSON-mode LLM caller across 10+ global model providers."""
+
+    def __init__(
+        self,
+        provider: str = "deterministic",
+        model: str | None = None,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        timeout_sec: int = 90,
+    ) -> None:
+        load_dotenv()
+        key = provider.strip().lower()
+        if key not in PROVIDER_REGISTRY:
+            raise ValueError(f"Unsupported provider '{provider}'. Supported: {', '.join(PROVIDER_REGISTRY)}")
+        self.provider = key
+        self.spec = PROVIDER_REGISTRY[key]
+        self.model = model or os.environ.get(self.spec.env_model) or self.spec.default_model
+        self.api_key = api_key or (os.environ.get(self.spec.env_key, "") if self.spec.env_key else "")
+        self.base_url = (
+            base_url
+            or (os.environ.get(self.spec.env_base_url) if self.spec.env_base_url else "")
+            or self.spec.default_base_url
+        ).rstrip("/")
+        self.timeout_sec = timeout_sec
+
+    def is_configured(self) -> bool:
+        return self.spec.protocol == "deterministic" or bool(self.api_key)
+
+    def complete_json(self, system_prompt: str, user_prompt: str) -> LlmResponse:
+        if self.spec.protocol == "deterministic":
+            raise RuntimeError("deterministic provider should be handled by local rule planner")
+        if not self.api_key:
+            raise RuntimeError(
+                f"API key missing for provider '{self.provider}'. Set environment variable {self.spec.env_key}."
+            )
+
+        t0 = time.perf_counter()
+        if self.spec.protocol == "openai":
+            raw_text, p_tok, c_tok = self._call_openai(system_prompt, user_prompt)
+        elif self.spec.protocol == "anthropic":
+            raw_text, p_tok, c_tok = self._call_anthropic(system_prompt, user_prompt)
+        elif self.spec.protocol == "google":
+            raw_text, p_tok, c_tok = self._call_google(system_prompt, user_prompt)
+        else:
+            raise ValueError(f"Unknown protocol: {self.spec.protocol}")
+
+        latency = int((time.perf_counter() - t0) * 1000)
+        parsed = extract_json_object(raw_text)
+        return LlmResponse(
+            provider=self.provider,
+            vendor=self.spec.vendor,
+            model=self.model,
+            parsed=parsed,
+            raw_text=raw_text,
+            prompt_tokens=p_tok,
+            completion_tokens=c_tok,
+            latency_ms=latency,
+        )
+
+    def _post_json(self, url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"HTTP {exc.code} from {url}: {err_body[:400]}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"Network error calling {url}: {exc}") from exc
+
+    def _call_openai(self, system_prompt: str, user_prompt: str) -> tuple[str, int, int]:
+        url = f"{self.base_url}/chat/completions"
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.api_key}",
+        }
+        body: dict[str, Any] = {
+            "model": self.model,
+            "temperature": 0.1,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        data = self._post_json(url, headers, body)
+        content = data["choices"][0]["message"]["content"]
+        usage = data.get("usage", {})
+        return str(content), int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
+
+    def _call_anthropic(self, system_prompt: str, user_prompt: str) -> tuple[str, int, int]:
+        url = f"{self.base_url}/v1/messages"
+        headers = {
+            "Content-Type": "application/json",
+            "x-api-key": self.api_key,
+            "anthropic-version": "2023-06-01",
+        }
+        body = {
+            "model": self.model,
+            "max_tokens": 4096,
+            "temperature": 0.1,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": user_prompt}],
+        }
+        data = self._post_json(url, headers, body)
+        blocks = data.get("content", [])
+        text = "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+        usage = data.get("usage", {})
+        return text, int(usage.get("input_tokens", 0)), int(usage.get("output_tokens", 0))
+
+    def _call_google(self, system_prompt: str, user_prompt: str) -> tuple[str, int, int]:
+        url = f"{self.base_url}/models/{self.model}:generateContent?key={self.api_key}"
+        headers = {"Content-Type": "application/json"}
+        body = {
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+        }
+        data = self._post_json(url, headers, body)
+        cands = data.get("candidates", [])
+        parts = cands[0]["content"]["parts"] if cands else []
+        text = "\n".join(p.get("text", "") for p in parts if "text" in p)
+        usage = data.get("usageMetadata", {})
+        return (
+            text,
+            int(usage.get("promptTokenCount", 0)),
+            int(usage.get("candidatesTokenCount", 0)),
+        )
+
+
+def list_configured_providers() -> list[dict[str, Any]]:
+    """Return status of all 10+ supported global model vendors."""
+    load_dotenv()
+    rows: list[dict[str, Any]] = []
+    for key, spec in PROVIDER_REGISTRY.items():
+        if key == "deterministic":
+            continue
+        has_key = bool(os.environ.get(spec.env_key, "").strip())
+        rows.append(
+            {
+                "provider": key,
+                "vendor": spec.vendor,
+                "protocol": spec.protocol,
+                "env_key": spec.env_key,
+                "model": os.environ.get(spec.env_model) or spec.default_model,
+                "configured": has_key,
+            }
+        )
+    return rows
