@@ -314,7 +314,14 @@ class MultiProviderLlmClient:
             ],
         }
         data = self._post_json(url, headers, body)
-        content = data["choices"][0]["message"]["content"]
+        msg = data["choices"][0]["message"]
+        content = msg.get("content")
+        if isinstance(content, list):
+            content = "\n".join(
+                str(part.get("text", "")) for part in content if isinstance(part, dict)
+            )
+        if not content:
+            raise RuntimeError(f"Empty content returned by provider '{self.provider}' ({self.model})")
         usage = data.get("usage", {})
         return str(content), int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
 

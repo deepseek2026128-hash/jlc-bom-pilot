@@ -1,4 +1,4 @@
-"""Safe incremental append-log patcher for EasyEDA Pro .eprj3 projects.
+"""Safe incremental append-log patcher for EasyEDA Pro `.eprj3` and `.epro2` (`.epru`) projects.
 
 Preserves:
 - Component `Unique ID`, `primitive_id`, `(x, y, rotation)`, `partId`, and all wires/nets.
@@ -139,7 +139,7 @@ def apply_proposals_to_eprj3(
     proposals: list[ReplacementProposal],
     parsed: ParsedProject | None = None,
 ) -> tuple[Path, list[str]]:
-    """Apply approved safe replacement proposals incrementally to .eprj3 files.
+    """Apply approved safe replacement proposals incrementally to `.esch2` / `.epru` files.
 
     Returns `(backup_dir, modified_files)`.
     """
@@ -159,6 +159,9 @@ def apply_proposals_to_eprj3(
     comp_by_key: dict[tuple[str, str], Any] = {(c.doc_uuid, c.primitive_id): c for c in project.components}
     by_key: dict[tuple[str, str], ReplacementProposal] = {}
     for p in actionable:
+        if p.doc_uuid and (p.doc_uuid, p.primitive_id) in comp_by_key:
+            by_key[(p.doc_uuid, p.primitive_id)] = p
+            continue
         matched = [k for k, c in comp_by_key.items() if c.primitive_id == p.primitive_id and c.designator == p.designator]
         if matched:
             for k in matched:
@@ -168,7 +171,7 @@ def apply_proposals_to_eprj3(
                 if c.primitive_id == p.primitive_id:
                     by_key[k] = p
 
-    # Group documents by file path so multi-doc files preserve exact doc boundaries
+    # Group documents by file path so multi-doc files (including .epru) preserve exact doc boundaries
     docs_by_file: dict[str, list[ParsedDocument]] = {}
     for doc in project.documents:
         docs_by_file.setdefault(doc.file_path, []).append(doc)
@@ -181,7 +184,7 @@ def apply_proposals_to_eprj3(
 
         for doc in docs:
             doc_lines = list(doc.raw_lines)
-            if doc.doc_type == "SCH_PAGE":
+            if not doc.deleted and doc.doc_type == "SCH_PAGE":
                 next_ticket = doc.max_ticket + 1
                 appended: list[str] = []
 
@@ -203,7 +206,11 @@ def apply_proposals_to_eprj3(
                         existing_attr_id = comp_obj.attr_record_ids.get(k)
                         if existing_attr_id and ("ATTR", existing_attr_id) in doc.records:
                             prev = doc.records[("ATTR", existing_attr_id)]
-                            payload = dict(prev.payload) if isinstance(prev.payload, dict) else _default_attr_payload(prim_id, k, new_val, comp_obj.x, comp_obj.y)
+                            payload = (
+                                dict(prev.payload)
+                                if isinstance(prev.payload, dict)
+                                else _default_attr_payload(prim_id, k, new_val, comp_obj.x, comp_obj.y)
+                            )
                             payload["value"] = new_val
                             attr_id = existing_attr_id
                         else:
@@ -214,27 +221,31 @@ def apply_proposals_to_eprj3(
                         appended.append(_format_v3_line(outer, payload))
                         next_ticket += 1
 
-                    # Update COMPONENT DeviceName display name while preserving local Device UUID & Unique ID
+                    # Update COMPONENT DeviceName display name ONLY if a valid DeviceName dict already existed
                     comp_payload = dict(comp_rec.payload)
-                    wire_attrs = dict(comp_payload.get("attrs", {}))
-                    try:
-                        dn = json.loads(wire_attrs.get("DeviceName", "{}"))
-                        if not isinstance(dn, dict):
-                            dn = {}
-                    except json.JSONDecodeError:
-                        dn = {}
-                    dn["name"] = target.display_title or target.manufacturer_part
-                    wire_attrs["DeviceName"] = json.dumps(dn, ensure_ascii=False, separators=(",", ":"))
-                    comp_payload["attrs"] = wire_attrs
-                    appended.append(
-                        _format_v3_line(
-                            {"type": "COMPONENT", "id": prim_id, "ticket": next_ticket},
-                            comp_payload,
-                        )
-                    )
-                    next_ticket += 1
+                    wire_attrs = dict(comp_payload.get("attrs") or {})
+                    raw_dn = wire_attrs.get("DeviceName")
+                    if isinstance(raw_dn, str) and raw_dn.strip():
+                        try:
+                            dn = json.loads(raw_dn)
+                        except json.JSONDecodeError:
+                            dn = None
+                        if isinstance(dn, dict) and dn:
+                            dn["name"] = target.display_title or target.manufacturer_part
+                            wire_attrs["DeviceName"] = json.dumps(dn, ensure_ascii=False, separators=(",", ":"))
+                            comp_payload["attrs"] = wire_attrs
+                            appended.append(
+                                _format_v3_line(
+                                    {"type": "COMPONENT", "id": prim_id, "ticket": next_ticket},
+                                    comp_payload,
+                                )
+                            )
+                            next_ticket += 1
 
                 if appended:
+                    # Ensure the last pre-existing line in this doc ends with `|` before appending
+                    if doc_lines and not doc_lines[-1].rstrip("\r\n").endswith("|"):
+                        doc_lines[-1] = doc_lines[-1].rstrip("\r\n") + "|"
                     doc_lines.extend(appended)
                     file_changed = True
 

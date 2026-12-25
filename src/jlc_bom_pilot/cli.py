@@ -75,7 +75,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
     if args.qty < 1:
         print("Error: --qty must be >= 1", file=sys.stderr)
         return 2
-    agent = BomOptimizationAgent(use_live_eda=args.live)
+    agent = BomOptimizationAgent(use_live_eda=args.live, use_live_pricing=args.live_price)
     with open_project_workspace(args.project_dir) as (work_dir, _is_epro2, _out_epro2):
         report = agent.audit(work_dir, board_qty=args.qty)
     report["source_path"] = str(Path(args.project_dir).resolve())
@@ -83,7 +83,15 @@ def cmd_audit(args: argparse.Namespace) -> int:
         _print_json(report)
         return 0
     c = report["cost"]
+    lp = (report.get("catalog_enrichment") or {}).get("live_pricing") or {}
     print(f"=== BOM 供应链审计：{report['project_name']} (打样 {c['board_qty']} 片) ===")
+    if lp.get("enabled"):
+        print(
+            f"价格/库存数据源: {lp.get('source')} "
+            f"(resolved={lp.get('resolved', 0)}/{lp.get('requested', 0)}, "
+            f"live={lp.get('live_jlcsearch_hits', 0) + lp.get('live_lcsc_fallback_hits', 0)}, "
+            f"cache_24h={lp.get('cache_hits', 0)})"
+        )
     print(f"器件总数: {c['total_bom_components']} | 唯一料号: {c['unique_part_count']}")
     print(f"基础库覆盖率: {c['basic_coverage_pct']:.1f}% ({c['basic_component_count']}/{c['total_bom_components']})")
     print(f"扩展库独立料号: {c['unique_extended_count']} 种 | SMT 换料费: ¥{c['smt_feeder_fee_cny']:.2f}")
@@ -125,11 +133,16 @@ def cmd_optimize(args: argparse.Namespace) -> int:
         return 2
     with open_project_workspace(args.project_dir, repack_output=args.output_epro2) as (work_dir, is_epro2, out_epro2):
         before_parsed = parse_eprj3_project(work_dir)
-        policy = _build_policy_from_args(args, str(work_dir))
+        try:
+            policy = _build_policy_from_args(args, str(work_dir))
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
         agent = BomOptimizationAgent(
             provider=args.provider,
             model=args.model,
             use_live_eda=args.live,
+            use_live_pricing=args.live_price,
             policy=policy,
         )
         res = agent.optimize(
@@ -176,10 +189,20 @@ def cmd_optimize(args: argparse.Namespace) -> int:
 
 
 def cmd_live_optimize(args: argparse.Namespace) -> int:
+    if args.qty < 1:
+        print("Error: --qty must be >= 1", file=sys.stderr)
+        return 2
+    try:
+        policy = _build_policy_from_args(args, None)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     agent = BomOptimizationAgent(
         provider=args.provider,
         model=args.model,
         use_live_eda=True,
+        use_live_pricing=args.live_price,
+        policy=policy,
     )
     res = agent.optimize_live_session(
         session_id=args.session,
@@ -277,7 +300,12 @@ def cmd_demo(args: argparse.Namespace) -> int:
             work_dir = Path(td) / cdir.name
             shutil.copytree(cdir, work_dir)
             before = parse_eprj3_project(work_dir)
-            agent = BomOptimizationAgent(provider=args.provider, model=args.model, use_live_eda=args.live)
+            agent = BomOptimizationAgent(
+                provider=args.provider,
+                model=args.model,
+                use_live_eda=args.live,
+                use_live_pricing=args.live_price,
+            )
             res = agent.optimize(work_dir, board_qty=args.qty, apply=True, verify_with_eda=not args.no_eda_verify)
             blocked = sum(len(p.rejected_candidates) for p in res.proposals)
             total_saved += res.savings_cny
@@ -321,9 +349,14 @@ def cmd_demo(args: argparse.Namespace) -> int:
 
 
 def cmd_catalog_search(args: argparse.Namespace) -> int:
-    catalog = PartCatalog(use_live=args.live)
+    catalog = PartCatalog(use_live=args.live, use_live_pricing=args.live_price)
     if args.live:
         parts = catalog.live_search_keywords([args.query], limit=args.limit)
+        if args.live_price and parts:
+            catalog.enrich_live_pricing([p.lcsc_part for p in parts])
+            parts = [catalog.get(p.lcsc_part) or p for p in parts]
+    elif args.live_price:
+        parts = catalog.live_search_pricing_api(args.query, limit=args.limit)
     else:
         tokens = args.query.lower().split()
         parts = [
@@ -335,7 +368,15 @@ def cmd_catalog_search(args: argparse.Namespace) -> int:
                 for tok in tokens
             )
         ][: args.limit]
-    _print_json({"query": args.query, "live": args.live, "count": len(parts), "parts": [p.to_dict() for p in parts]})
+    _print_json(
+        {
+            "query": args.query,
+            "live": args.live,
+            "live_price": args.live_price,
+            "count": len(parts),
+            "parts": [p.to_dict() for p in parts],
+        }
+    )
     return 0
 
 
@@ -369,6 +410,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_aud.add_argument("project_dir")
     p_aud.add_argument("--qty", type=int, default=5, help="打样/贴片板数（默认 5）")
     p_aud.add_argument("--live", action="store_true", help="通过 lceda-pro 实时检索立创系统库")
+    p_aud.add_argument("--live-price", action="store_true", help="通过立创/JLCPCB 公开接口拉取实时库存与阶梯价（带 24h 本地缓存与离线回退）")
     p_aud.add_argument("--json", action="store_true")
     p_aud.set_defaults(func=cmd_audit)
 
@@ -378,6 +420,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_opt.add_argument("--provider", default="deterministic", help="模型厂商 (deterministic/openai/anthropic/google/deepseek/qwen/glm/kimi/minimax/doubao/xai/openrouter)")
     p_opt.add_argument("--model", default=None, help="覆盖默认模型名称")
     p_opt.add_argument("--live", action="store_true", help="启用 lceda-pro 实时系统库搜索")
+    p_opt.add_argument("--live-price", action="store_true", help="启用立创/JLCPCB 实时库存与阶梯价接口（带 24h 本地缓存）")
     p_opt.add_argument("--apply", action="store_true", help="将通过安全门禁的优化写回 .eprj3 并执行双重校验（失败自动回滚）")
     p_opt.add_argument("--no-eda-verify", action="store_true", help="跳过 lceda-pro format validate（仅跑内置 V3 校验）")
     p_opt.add_argument("--output-report", default=None, help="将 Markdown 优化报告写入指定文件路径")
@@ -398,6 +441,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_lopt.add_argument("--model", default=None)
     p_lopt.add_argument("--apply", action="store_true", help="在当前打开的嘉立创EDA工程中执行两段式替换并运行原理图 DRC")
     p_lopt.add_argument("--sync-pcb", action="store_true", help="替换后自动同步原理图变更到 PCB 并执行 PCB DRC")
+    p_lopt.add_argument("--live-price", action="store_true", help="同时拉取实时库存与阶梯单价（24h 缓存）")
+    p_lopt.add_argument("--lock", default=None, help="锁定禁止替换的位号列表，逗号分隔")
+    p_lopt.add_argument("--protect-net", default=None, help="额外保护的精密/射频网络前缀，逗号分隔")
+    p_lopt.add_argument("--min-stock", type=int, default=None, help="候选器件最低库存门槛")
+    p_lopt.add_argument("--derating", type=float, default=None, help="高压电源轨耐压降额系数")
     p_lopt.add_argument("--output-report", default=None)
     p_lopt.add_argument("--output-html", default=None)
     p_lopt.add_argument("--json", action="store_true")
@@ -425,6 +473,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--provider", default="deterministic")
     p_demo.add_argument("--model", default=None)
     p_demo.add_argument("--live", action="store_true")
+    p_demo.add_argument("--live-price", action="store_true")
     p_demo.add_argument("--no-eda-verify", action="store_true")
     p_demo.add_argument("--html-dir", default=None, help="可选：将每个案例的 HTML 可视化报告输出到此目录")
     p_demo.add_argument("--json", action="store_true")
@@ -435,9 +484,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--no-eda-verify", action="store_true")
     p_ver.set_defaults(func=cmd_verify)
 
-    p_cat = sub.add_parser("catalog-search", help="查询立创系统库器件（支持 --live 实时联调）")
+    p_cat = sub.add_parser("catalog-search", help="查询立创系统库器件（支持 --live 与 --live-price 实时联调）")
     p_cat.add_argument("query")
     p_cat.add_argument("--live", action="store_true")
+    p_cat.add_argument("--live-price", action="store_true", help="查询实时库存与阶梯价（带 24h 本地缓存）")
     p_cat.add_argument("--limit", type=int, default=5)
     p_cat.set_defaults(func=cmd_catalog_search)
 

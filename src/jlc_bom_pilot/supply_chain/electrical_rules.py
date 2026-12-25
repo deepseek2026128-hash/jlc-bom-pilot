@@ -388,7 +388,12 @@ def check_electrical_compatibility(
 
         fam_orig = _extract_ldo_family(f"{original.name} {original.manufacturer_part} {original.value}")
         fam_cand = _extract_ldo_family(f"{candidate.display_title} {candidate.manufacturer_part} {candidate.title}")
-        if fam_orig and fam_cand and fam_orig != fam_cand:
+        if fam_orig is None or fam_cand is None:
+            failures.append(
+                f"R08: Unverified LDO pinout family (orig='{original.manufacturer_part or original.name}', "
+                f"cand='{candidate.manufacturer_part or candidate.display_title}') — manual pinout check required"
+            )
+        elif fam_orig != fam_cand:
             failures.append(f"R08: LDO pinout family mismatch ({fam_orig} vs {fam_cand})")
 
         io_orig = parse_labeled_current_a(
@@ -409,6 +414,48 @@ def check_electrical_compatibility(
 
     elif cat in {"diode", "mosfet", "led"}:
         checked.append("R09_SEMICONDUCTOR_SOA")
+        orig_blob = f"{original.name} {original.value} {original.manufacturer_part} {original.description}".lower()
+        cand_blob = f"{candidate.display_title} {candidate.manufacturer_part} {candidate.description}".lower()
+
+        if cat == "diode":
+            # Prevent swapping Zener / TVS / ESD / Switching diodes with Schottky rectifiers
+            def _diode_subtype(blob: str) -> str:
+                if any(k in blob for k in ("zener", "稳压管", "稳压二极管", "bzt52", "mmbz", "1n47")):
+                    return "zener"
+                if any(k in blob for k in ("tvs", "esd", "瞬态抑制", "smaj", "smbj", "smcj", "pesd")):
+                    return "tvs"
+                if any(k in blob for k in ("schottky", "肖特基", "ss14", "ss24", "ss34", "ss54", "b340", "b5819", "1n5819", "bat54")):
+                    return "schottky"
+                if any(k in blob for k in ("1n4148", "bav99", "bav70", "switching", "开关二极管")):
+                    return "switching"
+                if any(k in blob for k in ("rectifier", "整流", "m7", "1n4007", "us1m", "es1j", "rs1m")):
+                    return "rectifier"
+                return "unknown"
+
+            st_orig = _diode_subtype(orig_blob)
+            st_cand = _diode_subtype(cand_blob)
+            if st_orig in {"zener", "tvs"}:
+                failures.append(f"R09: Specialized {st_orig.upper()} diode '{original.designator}' requires manual verification")
+            elif st_orig == "unknown" or st_cand == "unknown" or st_orig != st_cand:
+                failures.append(f"R09: Diode subtype mismatch or unverified (orig={st_orig}, cand={st_cand})")
+
+        if cat == "mosfet":
+            def _mos_channel(blob: str) -> str:
+                has_n = any(k in blob for k in ("n沟道", "n-channel", "n channel", "nch", "ao3400", "2n7002", "si2302", "bss138", "irlz"))
+                has_p = any(k in blob for k in ("p沟道", "p-channel", "p channel", "pch", "ao3401", "ao3407", "si2301", "si2305", "bss84"))
+                if has_n and not has_p:
+                    return "N"
+                if has_p and not has_n:
+                    return "P"
+                return "unknown"
+
+            ch_orig = _mos_channel(orig_blob)
+            ch_cand = _mos_channel(cand_blob)
+            if ch_orig != "unknown" and ch_cand != "unknown" and ch_orig != ch_cand:
+                failures.append(f"R09: MOSFET channel polarity mismatch ({ch_orig}-Ch -> {ch_cand}-Ch)")
+            elif ch_orig == "unknown" or ch_cand == "unknown":
+                failures.append(f"R09: Unverified MOSFET channel polarity (orig={ch_orig}, cand={ch_cand})")
+
         # Voltage SOA check (V_RRM / V_DS)
         v_orig = parse_labeled_voltage_v(
             original.voltage_rating or original.description, ("反向耐压", "漏源电压", "Voltage")

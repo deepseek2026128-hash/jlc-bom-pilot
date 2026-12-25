@@ -1,12 +1,14 @@
-"""Deterministic parser for EasyEDA Pro .eprj3 V3 log-structured folder projects.
+"""Deterministic parser for EasyEDA Pro `.eprj3` folders and `.epro2` (`.epru`) archives.
 
-Implements official V3 log semantics from `easyeda-format.md`:
-- Each record line has the shape: `{"type":...,"id":...,"ticket":N}||{...}|` terminated by LF.
-- Multiple documents (`DOCHEAD` blocks) may exist in one file.
-- Eventual consistency: for identical `(type, id)` within a document, the highest `ticket` wins.
-- Deletion: payload equal to `""` marks the record deleted.
-- Reconstructs `COMPONENT`, paired `ATTR` (via `parentId`), `WIRE`/`NET` topology,
-  and infers power rail voltages from connected nets (e.g. `VBUS_20V`, `VIN_24V`, `VCC_5V`, `3V3`).
+Implements official V3 log semantics from `easyeda-format.md` and real EasyEDA Pro v3/v4 exports:
+- Supports both unpacked `.eprj3` (`*.esch2`) and real `.epro2` unified V3 archive (`*.epru` + `project2.json`).
+- Each record line has the shape `{"type":...,"id":...,"ticket":N}||{...}|` terminated by LF.
+- Handles all real deletion syntaxes (`||""|`, `|||`, `||`) and whole-document `DELETE_DOC` markers.
+- Eventual consistency: for identical `(type, id)` within a document, highest `ticket` wins.
+- Properly handles `ATTR` `value: null` inheritance from `DEVICE` META without clobbering real attributes.
+- Reconstructs wire connectivity graphs + `Global Net Name` power flags to infer rail voltages accurately.
+- Classifies components using designator, value, description, attributes, and `DEVICE` META `tags`,
+  guarding potentiometers, thermistors, switches, connectors, and electrolytic/tantalum capacitors.
 """
 
 from __future__ import annotations
@@ -20,6 +22,79 @@ from typing import Any
 
 from jlc_bom_pilot.models import BomComponent, Eprj3Record
 
+V3_SCAN_SUFFIXES = {".esch2", ".epru", ".edev", ".elib", ".ecfg"}
+
+_NON_STANDARD_RESISTOR_HINTS = (
+    "电位器",
+    "可调",
+    "potentiometer",
+    "trimmer",
+    "热敏",
+    "ntc",
+    "ptc",
+    "thermistor",
+    "压敏",
+    "varistor",
+    "排阻",
+    "resistor array",
+    "resistor network",
+    "保险丝",
+    "fuse",
+    "合金",
+    "shunt",
+    "current sense",
+    "采样电阻",
+)
+
+_NON_MLCC_CAP_HINTS = (
+    "电解",
+    "铝电解",
+    "固态",
+    "钽电容",
+    "超级电容",
+    "法拉",
+    "安规",
+    "薄膜电容",
+    "electrolytic",
+    "tantalum",
+    "supercapacitor",
+    "polymer",
+    "film capacitor",
+    "safety capacitor",
+)
+
+_SPECIAL_NON_PASSIVE_HINTS = (
+    "开关",
+    "switch",
+    "按键",
+    "tactile",
+    "连接器",
+    "connector",
+    "排针",
+    "排母",
+    "插座",
+    "header",
+    "晶振",
+    "crystal",
+    "oscillator",
+    "蜂鸣器",
+    "buzzer",
+    "继电器",
+    "relay",
+    "tvs",
+    "esd",
+    "瞬态抑制",
+    "静电",
+    "光耦",
+    "optocoupler",
+    "传感器",
+    "sensor",
+    "螺丝",
+    "铜柱",
+    "测试点",
+    "testpoint",
+)
+
 
 @dataclass
 class ParsedDocument:
@@ -31,13 +106,14 @@ class ParsedDocument:
     client: str
     header_record: Eprj3Record
     max_ticket: int = 1
+    deleted: bool = False
     records: dict[tuple[str, str], Eprj3Record] = field(default_factory=dict)
     raw_lines: list[str] = field(default_factory=list)
 
 
 @dataclass
 class ParsedProject:
-    """Complete parsed representation of a .eprj3 project directory."""
+    """Complete parsed representation of a .eprj3 / .epro2 project directory."""
 
     project_dir: str
     project_name: str
@@ -74,23 +150,33 @@ class ParsedProject:
 
 
 def parse_v3_line(line: str, line_no: int) -> Eprj3Record | None:
-    """Parse one EasyEDA Pro V3 log line `outer||inner|`."""
+    """Parse one EasyEDA Pro V3 log line `outer||inner|` (including empty `|||` deletions)."""
     stripped = line.rstrip("\r\n")
     if not stripped.strip():
         return None
-    if stripped.endswith("|"):
-        stripped = stripped[:-1]
+
+    # Locate `||` BEFORE stripping trailing `|` so `outer|||` and `outer||` never lose `||`.
     sep_idx = stripped.find("||")
     if sep_idx == -1:
         raise ValueError(f"Line {line_no}: missing '||' separator in V3 record")
+
     outer_str = stripped[:sep_idx]
     inner_str = stripped[sep_idx + 2 :]
+    if inner_str.endswith("|"):
+        inner_str = inner_str[:-1]
+
     outer = json.loads(outer_str)
-    inner = json.loads(inner_str)
     rec_type = str(outer.get("type", ""))
     rec_id = outer.get("id")
     ticket = int(outer.get("ticket", 0))
-    deleted = inner == ""
+
+    if inner_str == "":
+        inner: Any = ""
+        deleted = True
+    else:
+        inner = json.loads(inner_str)
+        deleted = inner == ""
+
     return Eprj3Record(
         rec_type=rec_type,
         rec_id=str(rec_id) if rec_id is not None else None,
@@ -138,6 +224,16 @@ def parse_v3_file(file_path: Path) -> list[ParsedDocument]:
         if existing is None or rec.ticket >= existing.ticket:
             current.records[key] = rec
 
+    # Resolve whole-document DELETE_DOC markers using winning ticket
+    for doc in docs:
+        for (rtype, _rid), rec in doc.records.items():
+            if rtype == "DELETE_DOC" and not rec.deleted:
+                if isinstance(rec.payload, dict):
+                    if rec.payload.get("isDelete", True):
+                        doc.deleted = True
+                else:
+                    doc.deleted = True
+
     return docs
 
 
@@ -146,16 +242,16 @@ def infer_voltage_from_net_name(net_name: str) -> float | None:
     if not net_name:
         return None
     name = net_name.strip().upper()
-    if name in {"GND", "AGND", "DGND", "PGND", "VSS", "EARTH"}:
+    if name in {"GND", "AGND", "DGND", "PGND", "VSS", "EARTH", "GNDA", "GNDD"}:
         return 0.0
 
-    # Handle shorthand like 3V3, 1V8, 2V5, 5V0, 12V0
+    # Handle shorthand like 3V3, +3V3, 1V8, 2V5, 5V0, 12V0
     m_shorthand = re.search(r"(?:^|[^A-Z0-9])(\d+)V(\d+)(?:$|[^A-Z0-9])", name)
     if m_shorthand:
         return float(f"{m_shorthand.group(1)}.{m_shorthand.group(2)}")
 
-    # Handle explicit voltage like VBUS_20V, VIN_24V, +12V, VCC_5V, 48V_IN
-    m_explicit = re.search(r"(\d+(?:\.\d+)?)V(?:\b|_|IN|OUT|RAIL|BUS|DC)", name)
+    # Handle explicit voltage like VBUS_20V, VIN_24V, +12V, VCC_5V, 48V_IN, +5V
+    m_explicit = re.search(r"(\d+(?:\.\d+)?)V(?:\b|_|IN|OUT|RAIL|BUS|DC|\+|\-)", name)
     if m_explicit:
         return float(m_explicit.group(1))
 
@@ -166,35 +262,79 @@ def infer_voltage_from_net_name(net_name: str) -> float | None:
     return None
 
 
-def classify_component(designator: str, value: str, description: str, attrs: dict[str, str]) -> str:
-    """Classify component electrical category from designator, value, and attributes."""
+def classify_component(
+    designator: str,
+    value: str,
+    description: str,
+    attrs: dict[str, str],
+    tags: list[str] | None = None,
+) -> str:
+    """Classify component electrical category safely from designator, value, attributes, and tags."""
     des = (designator or "").upper()
     desc = (description or "").lower()
     val = (value or "").lower()
-    if attrs.get("Output Voltage") or "ldo" in desc or "稳压" in desc or "1117" in val or "6206" in val:
+    mpn = str(attrs.get("Manufacturer Part", "")).lower()
+    tags_str = " ".join(str(t) for t in (tags or [])).lower()
+    hay = f"{desc} {tags_str} {val} {mpn}"
+
+    # Hard guard: switches, connectors, crystals, TVS/ESD, mechanical hardware, sensors
+    if any(k in hay for k in _SPECIAL_NON_PASSIVE_HINTS):
+        return "other"
+    if des.startswith(("SW", "KEY", "K", "J", "P", "CN", "USB", "RJ", "H", "MH", "TP", "Y", "X", "BZ", "SCREW", "F", "TVS", "ESD")):
+        return "other"
+
+    # Hard guard: voltage references (REF3033 / TL431 / LM4040) must NOT be classified as generic LDOs
+    if any(k in hay for k in ("电压基准", "基准电压", "voltage reference", "vref", "ref30", "tl431", "lm4040", "adr50", "zener", "稳压管")):
+        return "ic"
+
+    if attrs.get("Output Voltage") or "ldo" in hay or "稳压" in hay or "1117" in val or "1117" in mpn or "6206" in val or "6206" in mpn:
         return "ldo"
-    if des.startswith("R") and not des.startswith("RN"):
-        return "resistor"
-    if des.startswith("C"):
-        return "capacitor"
-    if des.startswith("LED") or "发光二极管" in desc or "led" in desc:
+
+    if des.startswith("LED") or "发光二极管" in hay or ("led" in desc and "driver" not in desc):
         return "led"
+
+    if des.startswith("R") and not des.startswith(("RN", "RV", "RT", "RJ", "RP")):
+        if any(k in hay for k in _NON_STANDARD_RESISTOR_HINTS):
+            return "other"
+        return "resistor"
+
+    if des.startswith("C") and not des.startswith(("CN", "CON")):
+        if any(k in hay for k in _NON_MLCC_CAP_HINTS):
+            return "other"
+        return "capacitor"
+
     if des.startswith("D"):
         return "diode"
-    if des.startswith("Q") or "mos" in desc:
+
+    if des.startswith("Q") or "mosfet" in hay or "场效应" in hay:
         return "mosfet"
+
     if des.startswith("L") or des.startswith("FB"):
         return "inductor"
+
     if des.startswith("U"):
         return "ic"
+
     return "other"
 
 
 def _extract_attr_str(attrs: dict[str, str], *keys: str) -> str:
     for k in keys:
-        if k in attrs and attrs[k] not in (None, ""):
+        if k in attrs and attrs[k] not in (None, "", "None"):
             return str(attrs[k]).strip()
     return ""
+
+
+def _normalize_jlc_class(raw_cls: str) -> str:
+    s = (raw_cls or "").strip()
+    if not s:
+        return "Unknown"
+    low = s.lower()
+    if low in {"basic part", "basic", "基础库", "standard"}:
+        return "Basic Part"
+    if low in {"extended part", "extended", "扩展库"}:
+        return "Extended Part"
+    return s
 
 
 def _parse_json_maybe(raw: Any) -> dict[str, Any]:
@@ -210,10 +350,34 @@ def _parse_json_maybe(raw: Any) -> dict[str, Any]:
     return {}
 
 
+class _UnionFind:
+    def __init__(self) -> None:
+        self.parent: dict[Any, Any] = {}
+
+    def find(self, x: Any) -> Any:
+        root = x
+        while self.parent.get(root, root) != root:
+            root = self.parent[root]
+        while self.parent.get(x, x) != root:
+            nxt = self.parent[x]
+            self.parent[x] = root
+            x = nxt
+        return root
+
+    def union(self, a: Any, b: Any) -> None:
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            self.parent[ra] = rb
+
+
+def _quant_pt(x: float, y: float) -> tuple[int, int]:
+    return (int(round(x)), int(round(y)))
+
+
 def parse_eprj3_project(project_dir: str | Path) -> ParsedProject:
-    """Parse a full .eprj3 folder project into structured documents, devices, nets, and BOM components."""
+    """Parse a full `.eprj3` folder or unpacked `.epro2` (`.epru`) project."""
     root = Path(project_dir).resolve()
-    if root.is_file() and root.suffix == ".eprj3":
+    if root.is_file() and root.suffix.lower() == ".eprj3":
         root = root.parent
 
     if not root.exists():
@@ -224,21 +388,30 @@ def parse_eprj3_project(project_dir: str | Path) -> ParsedProject:
     if eprj_files:
         try:
             meta = json.loads(eprj_files[0].read_text(encoding="utf-8"))
-            if isinstance(meta, dict) and meta.get("title"):
-                project_name = str(meta["title"])
+            if isinstance(meta, dict):
+                title = meta.get("title") or meta.get("name")
+                if title:
+                    project_name = str(title)
+        except (json.JSONDecodeError, OSError):
+            pass
+    elif (root / "project2.json").exists():
+        try:
+            meta2 = json.loads((root / "project2.json").read_text(encoding="utf-8"))
+            if isinstance(meta2, dict) and meta2.get("title"):
+                project_name = str(meta2["title"])
         except (json.JSONDecodeError, OSError):
             pass
 
     parsed = ParsedProject(project_dir=str(root), project_name=project_name)
 
-    # Scan all V3 log files in deterministic order
+    # Scan all V3 log files (`.esch2`, `.epru`, `.edev`, `.elib`, `.ecfg`) in deterministic order
     candidate_files = sorted(
         [
             p
             for p in root.rglob("*")
             if p.is_file()
             and ".jlc_bom_pilot_backup" not in p.parts
-            and p.suffix.lower() in {".esch2", ".edev", ".elib", ".ecfg"}
+            and p.suffix.lower() in V3_SCAN_SUFFIXES
         ]
     )
 
@@ -246,38 +419,42 @@ def parse_eprj3_project(project_dir: str | Path) -> ParsedProject:
         try:
             docs = parse_v3_file(fpath)
         except ValueError:
-            # Skip non-V3 files such as JSON project manifests
             continue
         parsed.documents.extend(docs)
 
-    # Pass 1: index DEVICE META documents
+    # Pass 1: index active DEVICE META documents
     for doc in parsed.documents:
-        if doc.doc_type == "DEVICE":
-            meta_rec = doc.records.get(("META", "META"))
-            if meta_rec and not meta_rec.deleted and isinstance(meta_rec.payload, dict):
-                parsed.devices[doc.doc_uuid] = meta_rec.payload
+        if doc.deleted or doc.doc_type != "DEVICE":
+            continue
+        meta_rec = doc.records.get(("META", "META"))
+        if meta_rec and not meta_rec.deleted and isinstance(meta_rec.payload, dict):
+            parsed.devices[doc.doc_uuid] = meta_rec.payload
 
-    # Pass 2: parse SCH_PAGE documents for wires/nets and components
+    # Pass 2: parse active SCH_PAGE documents for wires/nets/flags and BOM components
     for doc in parsed.documents:
-        if doc.doc_type != "SCH_PAGE":
+        if doc.deleted or doc.doc_type != "SCH_PAGE":
             continue
 
         active_records = [r for r in doc.records.values() if not r.deleted]
 
-        # Group ATTR records by parentId
+        # Group ATTR records by parentId while respecting `value: null` inheritance semantics
         attrs_by_parent: dict[str, dict[str, str]] = {}
         attr_ids_by_parent: dict[str, dict[str, str]] = {}
         for rec in active_records:
             if rec.rec_type == "ATTR" and isinstance(rec.payload, dict):
-                parent_id = str(rec.payload.get("parentId", ""))
-                key = str(rec.payload.get("key", ""))
-                val = str(rec.payload.get("value", ""))
-                if parent_id and key:
-                    attrs_by_parent.setdefault(parent_id, {})[key] = val
-                    if rec.rec_id:
-                        attr_ids_by_parent.setdefault(parent_id, {})[key] = rec.rec_id
+                parent_id = rec.payload.get("parentId")
+                key = rec.payload.get("key")
+                if not parent_id or not key:
+                    continue
+                pid_s = str(parent_id)
+                key_s = str(key)
+                if rec.rec_id:
+                    attr_ids_by_parent.setdefault(pid_s, {})[key_s] = rec.rec_id
+                raw_val = rec.payload.get("value")
+                if raw_val is not None:
+                    attrs_by_parent.setdefault(pid_s, {})[key_s] = str(raw_val)
 
-        # Extract WIRE groups & LINE segments + NET labels for spatial net inference
+        # Extract WIRE groups & explicit NET labels
         wire_nets: dict[str, str] = {}
         for rec in active_records:
             if rec.rec_type == "WIRE" and rec.rec_id:
@@ -288,57 +465,114 @@ def parse_eprj3_project(project_dir: str | Path) -> ParsedProject:
                     wire_nets[rec.rec_id] = net_name
                     parsed.nets.add(net_name)
 
-        wire_endpoints: list[tuple[float, float, str]] = []
-        for rec in active_records:
-            if rec.rec_type == "LINE" and isinstance(rec.payload, dict):
-                lg = str(rec.payload.get("lineGroup", ""))
-                net_name = wire_nets.get(lg, "")
-                if net_name:
-                    sx = float(rec.payload.get("startX", 0.0))
-                    sy = float(rec.payload.get("startY", 0.0))
-                    ex = float(rec.payload.get("endX", 0.0))
-                    ey = float(rec.payload.get("endY", 0.0))
-                    wire_endpoints.append((sx, sy, net_name))
-                    wire_endpoints.append((ex, ey, net_name))
-
-        # Parse COMPONENT primitives
+        # Pre-scan net flag / power port components (no real BOM Designator, carries Global Net Name / Name)
+        net_flags: list[tuple[float, float, str]] = []
+        raw_comp_records: list[Eprj3Record] = []
         for rec in active_records:
             if rec.rec_type != "COMPONENT" or not isinstance(rec.payload, dict) or not rec.rec_id:
                 continue
-            comp_attrs = dict(attrs_by_parent.get(rec.rec_id, {}))
-            comp_attr_ids = dict(attr_ids_by_parent.get(rec.rec_id, {}))
+            comp_attrs = attrs_by_parent.get(rec.rec_id, {})
+            device_uuid = comp_attrs.get("Device", "")
+            dev_meta = parsed.devices.get(device_uuid, {})
+            dev_attrs_raw = dev_meta.get("attributes", {}) if isinstance(dev_meta, dict) else {}
 
-            # Skip title blocks and pure net flags/ports
-            if "Title Block" in comp_attrs or "Global Net Name" in comp_attrs:
-                g_net = comp_attrs.get("Global Net Name") or comp_attrs.get("Name", "")
+            # Merge DEVICE META fallback beneath non-empty component ATTR overrides
+            merged_preview: dict[str, str] = {}
+            for k, v in dev_attrs_raw.items():
+                if v is not None and str(v) != "":
+                    merged_preview[str(k)] = str(v)
+            for k, v in comp_attrs.items():
+                if v != "":
+                    merged_preview[k] = v
+
+            # Title block detection
+            if (
+                "Title Block" in merged_preview
+                or "@Project Name" in comp_attrs
+                or "Page Size" in comp_attrs
+            ):
+                continue
+
+            designator = _extract_attr_str(merged_preview, "Designator")
+            # Net flag / power port / sheet port detection
+            if "Global Net Name" in merged_preview or "Global Net Name" in attr_ids_by_parent.get(rec.rec_id, {}) or not designator or designator.startswith("#"):
+                g_net = _extract_attr_str(merged_preview, "Global Net Name", "Name")
                 if g_net:
                     parsed.nets.add(g_net)
+                    net_flags.append((float(rec.payload.get("x", 0.0)), float(rec.payload.get("y", 0.0)), g_net))
                 continue
 
-            designator = _extract_attr_str(comp_attrs, "Designator")
-            if not designator or designator.startswith("#"):
-                # Net flag / drawing symbol
-                n_val = comp_attrs.get("Name", "").strip()
-                if n_val:
-                    parsed.nets.add(n_val)
-                continue
+            raw_comp_records.append(rec)
 
-            # Merge DEVICE META attributes as fallback beneath component-level ATTR overrides
+        # Build wire connectivity graph (Union-Find over quantized endpoints & lineGroup)
+        uf = _UnionFind()
+        line_segments: list[tuple[tuple[int, int], tuple[int, int], str]] = []
+        for rec in active_records:
+            if rec.rec_type == "LINE" and isinstance(rec.payload, dict):
+                lg = str(rec.payload.get("lineGroup") or "")
+                if not lg:
+                    continue
+                p1 = _quant_pt(float(rec.payload.get("startX", 0.0)), float(rec.payload.get("startY", 0.0)))
+                p2 = _quant_pt(float(rec.payload.get("endX", 0.0)), float(rec.payload.get("endY", 0.0)))
+                uf.union(p1, p2)
+                uf.union(p1, ("LG", lg))
+                line_segments.append((p1, p2, lg))
+
+        # Assign net names to wire clusters from explicit WIRE NET attrs and touching net flags
+        cluster_nets: dict[Any, set[str]] = {}
+        for lg, wnet in wire_nets.items():
+            root_c = uf.find(("LG", lg))
+            cluster_nets.setdefault(root_c, set()).add(wnet)
+
+        # Propagate power/net flags located right on (or within 15 units of) a wire endpoint
+        all_wire_pts: dict[tuple[int, int], Any] = {}
+        for p1, p2, _lg in line_segments:
+            all_wire_pts[p1] = uf.find(p1)
+            all_wire_pts[p2] = uf.find(p2)
+
+        for fx, fy, fnet in net_flags:
+            qf = _quant_pt(fx, fy)
+            if qf in all_wire_pts:
+                cluster_nets.setdefault(all_wire_pts[qf], set()).add(fnet)
+            else:
+                for (wx, wy), root_c in all_wire_pts.items():
+                    if abs(wx - fx) <= 15.0 and abs(wy - fy) <= 15.0 and math.hypot(wx - fx, wy - fy) <= 15.0:
+                        cluster_nets.setdefault(root_c, set()).add(fnet)
+
+        wire_endpoints: list[tuple[float, float, set[str]]] = []
+        for (wx, wy), root_c in all_wire_pts.items():
+            nets_here = cluster_nets.get(root_c)
+            if nets_here:
+                wire_endpoints.append((float(wx), float(wy), nets_here))
+
+        # Parse real BOM COMPONENT primitives
+        for rec in raw_comp_records:
+            comp_attrs = dict(attrs_by_parent.get(rec.rec_id or "", {}))
+            comp_attr_ids = dict(attr_ids_by_parent.get(rec.rec_id or "", {}))
+
             device_uuid = comp_attrs.get("Device", "")
             dev_meta = parsed.devices.get(device_uuid, {})
             dev_attrs = dev_meta.get("attributes", {}) if isinstance(dev_meta, dict) else {}
+            dev_tags = dev_meta.get("tags", []) if isinstance(dev_meta, dict) and isinstance(dev_meta.get("tags"), list) else []
+
             merged_attrs: dict[str, str] = {}
             for k, v in dev_attrs.items():
-                if v is not None:
+                if v is not None and str(v) != "":
                     merged_attrs[str(k)] = str(v)
-            merged_attrs.update(comp_attrs)
+            for k, v in comp_attrs.items():
+                if v != "":
+                    merged_attrs[k] = v
+
+            designator = _extract_attr_str(merged_attrs, "Designator")
+            if not designator or designator.startswith("#"):
+                continue
 
             add_into_bom = _extract_attr_str(merged_attrs, "Add into BOM").lower() not in {"no", "false", "0"}
             convert_to_pcb = _extract_attr_str(merged_attrs, "Convert to PCB").lower() not in {"no", "false", "0"}
             if not add_into_bom:
                 continue
 
-            wire_attrs = rec.payload.get("attrs", {})
+            wire_attrs = rec.payload.get("attrs") or {}
             dev_name_obj = _parse_json_maybe(wire_attrs.get("DeviceName"))
             fp_name_obj = _parse_json_maybe(wire_attrs.get("FootprintName"))
 
@@ -346,7 +580,7 @@ def parse_eprj3_project(project_dir: str | Path) -> ParsedProject:
             cy = float(rec.payload.get("y", 0.0))
             rotation = float(rec.payload.get("rotation", 0.0))
 
-            # Connected nets: explicit attribute `Connected Nets` (if annotated) + spatial wire proximity (<= 60 units = 0.6 in)
+            # Connected nets: explicit attribute + wire cluster proximity (<= 65 units) + adjacent power flags (<= 45 units)
             connected_nets: set[str] = set()
             explicit_nets = _extract_attr_str(merged_attrs, "Connected Nets", "Net")
             if explicit_nets:
@@ -355,37 +589,44 @@ def parse_eprj3_project(project_dir: str | Path) -> ParsedProject:
                         connected_nets.add(token.strip())
                         parsed.nets.add(token.strip())
 
-            for wx, wy, wnet in wire_endpoints:
-                if math.hypot(wx - cx, wy - cy) <= 65.0:
-                    connected_nets.add(wnet)
+            for wx, wy, wnets in wire_endpoints:
+                if abs(wx - cx) <= 65.0 and abs(wy - cy) <= 65.0 and math.hypot(wx - cx, wy - cy) <= 65.0:
+                    connected_nets.update(wnets)
+
+            for fx, fy, fnet in net_flags:
+                if abs(fx - cx) <= 45.0 and abs(fy - cy) <= 45.0 and math.hypot(fx - cx, fy - cy) <= 45.0:
+                    connected_nets.add(fnet)
 
             voltages = [v for n in connected_nets if (v := infer_voltage_from_net_name(n)) is not None]
             inferred_rail = max(voltages) if voltages else None
 
-            value = _extract_attr_str(merged_attrs, "Value", "Name", "Output Voltage")
+            value = _extract_attr_str(merged_attrs, "Value", "Resistance", "Capacitance", "Output Voltage", "Name")
             if value.startswith("={") and value.endswith("}"):
                 ref_key = value[2:-1]
-                value = _extract_attr_str(merged_attrs, ref_key, "Value", "Manufacturer Part")
+                value = _extract_attr_str(merged_attrs, ref_key, "Value", "Resistance", "Capacitance", "Manufacturer Part")
+            if not value:
+                value = _extract_attr_str(merged_attrs, "LCSC Part Name", "Manufacturer Part")
 
             package = _extract_attr_str(merged_attrs, "Supplier Footprint", "Package", "FootprintName")
             if not package and fp_name_obj.get("name"):
                 package = str(fp_name_obj["name"])
 
             footprint_name = str(fp_name_obj.get("name") or package)
-            lcsc_part = _extract_attr_str(merged_attrs, "Supplier Part", "LCSC Part", "JLCPCB Part #")
+            lcsc_part = _extract_attr_str(merged_attrs, "Supplier Part", "LCSC Part", "JLCPCB Part #").upper()
             manufacturer = _extract_attr_str(merged_attrs, "Manufacturer")
             manufacturer_part = _extract_attr_str(merged_attrs, "Manufacturer Part", "MPN")
-            jlc_class = _extract_attr_str(merged_attrs, "JLCPCB Part Class") or "Unknown"
-            description = _extract_attr_str(merged_attrs, "Description")
+            jlc_class = _normalize_jlc_class(_extract_attr_str(merged_attrs, "JLCPCB Part Class"))
+            description = _extract_attr_str(merged_attrs, "Description", "LCSC Part Name")
             datasheet = _extract_attr_str(merged_attrs, "Datasheet")
-            comp_name = str(dev_name_obj.get("name") or manufacturer_part or value or designator)
+            dev_title = str(dev_meta.get("title") or "") if isinstance(dev_meta, dict) else ""
+            comp_name = str(dev_name_obj.get("name") or dev_title or manufacturer_part or value or designator)
 
-            category = classify_component(designator, value, description, merged_attrs)
+            category = classify_component(designator, value, description, merged_attrs, tags=dev_tags)
 
             parsed.components.append(
                 BomComponent(
-                    primitive_id=rec.rec_id,
-                    unique_id=_extract_attr_str(merged_attrs, "Unique ID") or rec.rec_id,
+                    primitive_id=rec.rec_id or "",
+                    unique_id=_extract_attr_str(merged_attrs, "Unique ID") or (rec.rec_id or ""),
                     designator=designator,
                     sheet_path=doc.file_path,
                     doc_uuid=doc.doc_uuid,
@@ -411,12 +652,24 @@ def parse_eprj3_project(project_dir: str | Path) -> ParsedProject:
                     inferred_rail_voltage=inferred_rail,
                     tolerance=_extract_attr_str(merged_attrs, "Tolerance"),
                     voltage_rating=_extract_attr_str(
-                        merged_attrs, "Voltage Rating", "Voltage Rated", "Voltage-Supply(Max)"
+                        merged_attrs,
+                        "Voltage Rating",
+                        "Voltage Rated",
+                        "Voltage - Rated",
+                        "Voltage-Supply(Max)",
+                        "Voltage - DC Reverse (Vr) (Max)",
+                        "Drain to Source Voltage (Vdss)",
                     ),
                     power_rating=_extract_attr_str(merged_attrs, "Power(Watts)", "Power"),
                     dielectric=_extract_attr_str(merged_attrs, "Temperature Coefficient", "Dielectric"),
                     output_voltage=_extract_attr_str(merged_attrs, "Output Voltage"),
-                    output_current=_extract_attr_str(merged_attrs, "Output Current"),
+                    output_current=_extract_attr_str(
+                        merged_attrs,
+                        "Output Current",
+                        "Current - Rectified",
+                        "Current - Continuous Drain(Id)",
+                        "Current Rating",
+                    ),
                     dropout_voltage=_extract_attr_str(merged_attrs, "Voltage Dropout"),
                     input_voltage_max=_extract_attr_str(merged_attrs, "Voltage - Supply", "Voltage-Supply(Max)"),
                     component_category=category,

@@ -1,6 +1,6 @@
 """Automated same-task multi-vendor LLM compatibility benchmark for JLC-BOM-Pilot.
 
-Runs all 3 benchmark .eprj3 cases across every configured global model vendor
+Runs all 4 benchmark .eprj3 cases across every configured global model vendor
 in isolated temporary copies, verifies strict electrical safety + cost + V3 format
 acceptance criteria, saves full JSON traces, and writes `COMPATIBILITY_REPORT.md`.
 

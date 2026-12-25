@@ -24,7 +24,7 @@ from jlc_bom_pilot.eprj3.parser import (
     parse_eprj3_project,
 )
 from jlc_bom_pilot.eprj3.patcher import apply_proposals_to_eprj3, rollback_backup
-from jlc_bom_pilot.eprj3.validator import verify_project_after_patch
+from jlc_bom_pilot.eprj3.validator import capture_eda_format_baseline, verify_project_after_patch
 from jlc_bom_pilot.llm.prompts import SYSTEM_PROMPT, build_correction_prompt, build_planning_prompt
 from jlc_bom_pilot.llm.providers import MultiProviderLlmClient
 from jlc_bom_pilot.models import (
@@ -72,7 +72,17 @@ def _detect_risks(
     for comp in components:
         lcsc = (comp.lcsc_part or "").strip().upper()
         cat_part = catalog.get(lcsc)
-        if is_fake_or_invalid_lcsc(lcsc):
+        if not lcsc:
+            risks.append(
+                {
+                    "severity": "high",
+                    "type": "missing_lcsc_part",
+                    "designator": comp.designator,
+                    "lcsc_part": "",
+                    "message": f"{comp.designator} ({comp.name or comp.value}) 未绑定立创编号（Supplier Part 为空），无法直接 SMT 贴片下单",
+                }
+            )
+        elif is_fake_or_invalid_lcsc(lcsc):
             risks.append(
                 {
                     "severity": "high",
@@ -122,11 +132,17 @@ def _simulate_post_components(
     components: list[BomComponent],
     proposals: list[ReplacementProposal],
 ) -> list[BomComponent]:
-    prop_map = {p.primitive_id: p for p in proposals}
+    prop_by_doc_prim: dict[tuple[str, str], ReplacementProposal] = {}
+    prop_by_prim: dict[str, ReplacementProposal] = {}
+    for p in proposals:
+        if p.doc_uuid:
+            prop_by_doc_prim[(p.doc_uuid, p.primitive_id)] = p
+        prop_by_prim[p.primitive_id] = p
+
     after: list[BomComponent] = []
     for c in components:
         c2 = copy.deepcopy(c)
-        prop = prop_map.get(c.primitive_id)
+        prop = prop_by_doc_prim.get((c.doc_uuid, c.primitive_id)) or prop_by_prim.get(c.primitive_id)
         if prop and prop.action in {"replace", "consolidate"} and prop.target_part and prop.safety.passed:
             t = prop.target_part
             c2.lcsc_part = t.lcsc_part
@@ -151,12 +167,19 @@ class BomOptimizationAgent:
         api_key: str | None = None,
         base_url: str | None = None,
         use_live_eda: bool = False,
+        use_live_pricing: bool = False,
+        pricing_client: Any = None,
         feeder_fee_cny: float = DEFAULT_EXTENDED_FEEDER_FEE_CNY,
         max_react_retries: int = 2,
         policy: OptimizationPolicy | None = None,
     ) -> None:
         self.eda_client = EasyEdaCliClient()
-        self.catalog = PartCatalog(eda_client=self.eda_client, use_live=use_live_eda)
+        self.catalog = PartCatalog(
+            eda_client=self.eda_client,
+            use_live=use_live_eda,
+            use_live_pricing=use_live_pricing,
+            pricing_client=pricing_client,
+        )
         self.llm = MultiProviderLlmClient(
             provider=provider,
             model=model,
@@ -164,9 +187,19 @@ class BomOptimizationAgent:
             base_url=base_url,
         )
         self.use_live_eda = use_live_eda
+        self.use_live_pricing = use_live_pricing
         self.policy = policy or OptimizationPolicy(feeder_fee_cny=feeder_fee_cny)
         self.feeder_fee_cny = self.policy.feeder_fee_cny
         self.max_react_retries = max_react_retries
+
+    def _effective_mode(self) -> str:
+        if self.use_live_eda and self.use_live_pricing:
+            return "live_lceda+live_pricing"
+        if self.use_live_eda:
+            return "live_lceda"
+        if self.use_live_pricing:
+            return "live_pricing_api"
+        return "offline_deterministic_catalog"
 
     def audit(self, project_dir: str | Path, board_qty: int = 5) -> dict[str, Any]:
         """Perform non-destructive BOM cost & supply-chain risk audit."""
@@ -238,6 +271,7 @@ class BomOptimizationAgent:
                         designator=comp.designator,
                         unique_id=comp.unique_id,
                         primitive_id=comp.primitive_id,
+                        doc_uuid=comp.doc_uuid,
                         action="keep",
                         original_lcsc=comp.lcsc_part,
                         original_class=cur_part.jlc_part_class if cur_part else comp.jlc_part_class,
@@ -258,6 +292,7 @@ class BomOptimizationAgent:
                         designator=comp.designator,
                         unique_id=comp.unique_id,
                         primitive_id=comp.primitive_id,
+                        doc_uuid=comp.doc_uuid,
                         action="keep",
                         original_lcsc=comp.lcsc_part,
                         original_class=cur_part.jlc_part_class if cur_part else comp.jlc_part_class,
@@ -277,6 +312,7 @@ class BomOptimizationAgent:
                         designator=comp.designator,
                         unique_id=comp.unique_id,
                         primitive_id=comp.primitive_id,
+                        doc_uuid=comp.doc_uuid,
                         action="keep",
                         original_lcsc=comp.lcsc_part,
                         original_class=cur_part.jlc_part_class if cur_part else comp.jlc_part_class,
@@ -316,6 +352,11 @@ class BomOptimizationAgent:
         verification = None
         actually_applied = False
         if apply:
+            baseline_eda_errors = (
+                capture_eda_format_baseline(parsed.project_dir, self.eda_client)
+                if verify_with_eda
+                else None
+            )
             backup_dir, modified_files = apply_proposals_to_eprj3(
                 project_dir=parsed.project_dir,
                 proposals=proposals,
@@ -332,6 +373,7 @@ class BomOptimizationAgent:
                 project_dir=parsed.project_dir,
                 before_project=parsed,
                 eda_client=self.eda_client if verify_with_eda else None,
+                baseline_eda_errors=baseline_eda_errors,
             )
             verification.backup_dir = str(backup_dir)
             if not verification.passed:
@@ -346,7 +388,7 @@ class BomOptimizationAgent:
         duration_ms = int((time.perf_counter() - t0) * 1000)
         return OptimizationResult(
             project_dir=parsed.project_dir,
-            mode="live_lceda" if self.use_live_eda else "offline_deterministic_catalog",
+            mode=self._effective_mode(),
             provider=self.llm.provider,
             model=self.llm.model,
             applied=actually_applied,
@@ -359,6 +401,7 @@ class BomOptimizationAgent:
             risks_detected=risks,
             verification=verification,
             trace=trace,
+            pricing_summary=dict(self.catalog.last_pricing_stats),
             duration_ms=duration_ms,
         )
 
@@ -458,12 +501,52 @@ class BomOptimizationAgent:
         proposals: list[ReplacementProposal] = []
         for comp in components:
             cur_part = self.catalog.get(comp.lcsc_part)
+            if self.policy.is_designator_locked(comp.designator):
+                proposals.append(
+                    ReplacementProposal(
+                        designator=comp.designator,
+                        unique_id=comp.unique_id,
+                        primitive_id=comp.primitive_id,
+                        doc_uuid=comp.doc_uuid,
+                        action="keep",
+                        original_lcsc=comp.lcsc_part,
+                        original_class=cur_part.jlc_part_class if cur_part else comp.jlc_part_class,
+                        original_package=normalize_package(comp.package or comp.footprint_name),
+                        original_value=comp.value,
+                        reason=f"受工程策略锁定保护（locked_designators 包含 {comp.designator}），跳过替换。",
+                        safety=SafetyCheckResult(passed=True, checked_rules=["LOCKED_BY_POLICY"]),
+                        llm_provider=self.llm.provider,
+                        llm_model=self.llm.model,
+                    )
+                )
+                continue
+            prot_net = self.policy.matched_protected_net(comp.connected_nets)
+            if prot_net is not None:
+                proposals.append(
+                    ReplacementProposal(
+                        designator=comp.designator,
+                        unique_id=comp.unique_id,
+                        primitive_id=comp.primitive_id,
+                        doc_uuid=comp.doc_uuid,
+                        action="keep",
+                        original_lcsc=comp.lcsc_part,
+                        original_class=cur_part.jlc_part_class if cur_part else comp.jlc_part_class,
+                        original_package=normalize_package(comp.package or comp.footprint_name),
+                        original_value=comp.value,
+                        reason=f"位于精密/射频保护网络 `{prot_net}`（匹配 protected_net_prefixes），保守锁定原选型。",
+                        safety=SafetyCheckResult(passed=True, checked_rules=["PROTECTED_NET_POLICY"]),
+                        llm_provider=self.llm.provider,
+                        llm_model=self.llm.model,
+                    )
+                )
+                continue
             if not _needs_optimization(comp, cur_part, redundant_designators):
                 proposals.append(
                     ReplacementProposal(
                         designator=comp.designator,
                         unique_id=comp.unique_id,
                         primitive_id=comp.primitive_id,
+                        doc_uuid=comp.doc_uuid,
                         action="keep",
                         original_lcsc=comp.lcsc_part,
                         original_class=cur_part.jlc_part_class if cur_part else comp.jlc_part_class,
@@ -579,6 +662,7 @@ class BomOptimizationAgent:
             risks_detected=risks,
             verification=verification,
             trace=trace,
+            pricing_summary=dict(self.catalog.last_pricing_stats),
             duration_ms=duration_ms,
         )
 
@@ -662,12 +746,30 @@ class BomOptimizationAgent:
             cur_class = cur_part.jlc_part_class if cur_part else comp.jlc_part_class
             orig_pkg = normalize_package(comp.package or comp.footprint_name)
 
-            # Evaluate all candidates deterministically for safety audit trail & fallback
+            # Evaluate all candidates deterministically for safety audit trail & fallback.
+            # Backfill any missing electrical spec fields on an ephemeral copy of `comp` from
+            # the live-enriched catalog entry of `comp.lcsc_part` so safety checks never miss specs.
+            eval_comp = comp
+            if cur_part is not None:
+                eval_comp = copy.copy(comp)
+                if not eval_comp.voltage_rating and cur_part.voltage_rating:
+                    eval_comp.voltage_rating = cur_part.voltage_rating
+                if not eval_comp.dielectric and cur_part.dielectric:
+                    eval_comp.dielectric = cur_part.dielectric
+                if not eval_comp.tolerance and cur_part.tolerance:
+                    eval_comp.tolerance = cur_part.tolerance
+                if not eval_comp.power_rating and cur_part.power_rating:
+                    eval_comp.power_rating = cur_part.power_rating
+                if not eval_comp.output_current and cur_part.output_current:
+                    eval_comp.output_current = cur_part.output_current
+                if not eval_comp.description and cur_part.description:
+                    eval_comp.description = cur_part.description
+
             rejected_log: list[dict[str, Any]] = []
             safe_candidates: list[tuple[CatalogPart, SafetyCheckResult]] = []
             for cand in cands:
                 chk = check_electrical_compatibility(
-                    comp,
+                    eval_comp,
                     cand,
                     rail_derating_factor=self.policy.rail_derating_factor,
                     min_stock=self.policy.min_stock,
@@ -701,7 +803,7 @@ class BomOptimizationAgent:
                         failures = [f"Selected LCSC part '{target_lcsc}' not found in verified candidate pool"]
                     else:
                         safety = check_electrical_compatibility(
-                            comp,
+                            eval_comp,
                             cand,
                             rail_derating_factor=self.policy.rail_derating_factor,
                             min_stock=self.policy.min_stock,
@@ -712,6 +814,7 @@ class BomOptimizationAgent:
                                     designator=comp.designator,
                                     unique_id=comp.unique_id,
                                     primitive_id=comp.primitive_id,
+                                    doc_uuid=comp.doc_uuid,
                                     action="consolidate" if comp.designator in redundant_designators else "replace",
                                     original_lcsc=comp.lcsc_part,
                                     original_class=cur_class,
@@ -786,6 +889,7 @@ class BomOptimizationAgent:
                             designator=comp.designator,
                             unique_id=comp.unique_id,
                             primitive_id=comp.primitive_id,
+                            doc_uuid=comp.doc_uuid,
                             action=action if action in {"keep", "flag_manual"} else "keep",
                             original_lcsc=comp.lcsc_part,
                             original_class=cur_class,
@@ -814,6 +918,7 @@ class BomOptimizationAgent:
                         designator=comp.designator,
                         unique_id=comp.unique_id,
                         primitive_id=comp.primitive_id,
+                        doc_uuid=comp.doc_uuid,
                         action=action_label,
                         original_lcsc=comp.lcsc_part,
                         original_class=cur_class,
@@ -836,6 +941,7 @@ class BomOptimizationAgent:
                         designator=comp.designator,
                         unique_id=comp.unique_id,
                         primitive_id=comp.primitive_id,
+                        doc_uuid=comp.doc_uuid,
                         action="flag_manual" if needs_manual else "keep",
                         original_lcsc=comp.lcsc_part,
                         original_class=cur_class,
@@ -898,6 +1004,8 @@ class BomOptimizationAgent:
 
     @staticmethod
     def _default_keep_reason(comp: BomComponent, rejected_log: list[dict[str, Any]]) -> str:
+        if not (comp.lcsc_part or "").strip():
+            return "器件未绑定立创编号（Supplier Part 为空），需人工补全立创编号后方可 SMT 贴片下单。"
         if rejected_log:
             sample = "; ".join(
                 f"{r['lcsc_part']}({r['hard_failures'][0]})" for r in rejected_log[:2] if r.get("hard_failures")
@@ -917,11 +1025,21 @@ def render_markdown_report(result: OptimizationResult) -> str:
     """Render a clean, human-readable Chinese Markdown optimization & verification report."""
     b = result.cost_before
     a = result.cost_after
+    pricing_src = (result.pricing_summary or {}).get("source", "builtin_snapshot")
+    pricing_note = f"`{pricing_src}`"
+    if (result.pricing_summary or {}).get("enabled"):
+        ps = result.pricing_summary
+        pricing_note = (
+            f"`{pricing_src}` (resolved={ps.get('resolved', 0)}/{ps.get('requested', 0)}, "
+            f"live={ps.get('live_jlcsearch_hits', 0) + ps.get('live_lcsc_fallback_hits', 0)}, "
+            f"cache_24h={ps.get('cache_hits', 0)})"
+        )
     lines = [
         f"# JLC-BOM-Pilot 供应链优化报告",
         "",
         f"- **工程目录**：`{result.project_dir}`",
         f"- **运行模式**：`{result.mode}` | **推理引擎**：`{result.provider}` (`{result.model}`)",
+        f"- **价格/库存数据源**：{pricing_note}",
         f"- **工程回写状态**：`{'已安全回写并通过校验' if result.applied else '预演模式 (Dry-Run) / 未写入'}`",
         f"- **总耗时**：`{result.duration_ms} ms`",
         "",

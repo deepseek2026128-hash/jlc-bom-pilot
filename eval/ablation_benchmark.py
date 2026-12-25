@@ -22,7 +22,7 @@ if str(ROOT / "src") not in sys.path:
 from jlc_bom_pilot.agent.optimizer import BomOptimizationAgent
 from jlc_bom_pilot.eprj3.parser import parse_eprj3_project
 from jlc_bom_pilot.supply_chain.catalog import PartCatalog
-from jlc_bom_pilot.supply_chain.cost_model import compute_cost_breakdown, is_basic_class
+from jlc_bom_pilot.supply_chain.cost_model import is_basic_class
 from jlc_bom_pilot.supply_chain.electrical_rules import check_electrical_compatibility
 
 BENCHMARK_CASES = [

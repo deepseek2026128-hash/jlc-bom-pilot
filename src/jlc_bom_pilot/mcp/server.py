@@ -13,6 +13,7 @@ from typing import Any
 from jlc_bom_pilot import __version__
 from jlc_bom_pilot.agent.optimizer import BomOptimizationAgent, render_markdown_report
 from jlc_bom_pilot.eda.client import EasyEdaCliClient
+from jlc_bom_pilot.eprj3.archive import open_project_workspace, pack_epro2, resolve_project_dir
 from jlc_bom_pilot.eprj3.parser import parse_eprj3_project
 from jlc_bom_pilot.eprj3.patcher import rollback_backup
 from jlc_bom_pilot.eprj3.validator import verify_project_after_patch
@@ -33,29 +34,32 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "jlc_bom_audit",
-        "description": "Audit JLCPCB SMT Extended feeder fees, Basic Part coverage, stock shortages, fake C99 IDs, and consolidation opportunities.",
+        "description": "Audit JLCPCB SMT Extended feeder fees, Basic Part coverage, stock shortages, fake C99 IDs, and consolidation opportunities (supports .eprj3 and .epro2).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project_dir": {"type": "string", "description": "Path to .eprj3 project directory"},
+                "project_dir": {"type": "string", "description": "Path to .eprj3 directory, .eprj3 file, or .epro2 archive"},
                 "board_qty": {"type": "integer", "default": 5},
                 "live_eda": {"type": "boolean", "default": False},
+                "live_pricing": {"type": "boolean", "default": False},
             },
             "required": ["project_dir"],
         },
     },
     {
         "name": "jlc_bom_optimize",
-        "description": "Run electrical-safety-gated BOM optimization (Basic Part upgrade, shortage replacement, consolidation) and optionally patch & verify the .eprj3 project.",
+        "description": "Run electrical-safety-gated BOM optimization (Basic Part upgrade, shortage replacement, consolidation) and optionally patch & verify the .eprj3 / .epro2 project.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "project_dir": {"type": "string", "description": "Path to .eprj3 project directory"},
+                "project_dir": {"type": "string", "description": "Path to .eprj3 directory, .eprj3 file, or .epro2 archive"},
                 "board_qty": {"type": "integer", "default": 5},
                 "provider": {"type": "string", "default": "deterministic"},
                 "model": {"type": "string"},
                 "live_eda": {"type": "boolean", "default": False},
+                "live_pricing": {"type": "boolean", "default": False},
                 "apply": {"type": "boolean", "default": False},
+                "output_epro2": {"type": "string"},
             },
             "required": ["project_dir"],
         },
@@ -73,12 +77,13 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "jlc_catalog_search",
-        "description": "Search LCSC / JLCPCB Basic & Extended parts (supports live EasyEDA Pro CLI query or offline snapshot).",
+        "description": "Search LCSC / JLCPCB Basic & Extended parts (supports live EasyEDA Pro CLI, live JLCPCB/LCSC pricing API with 24h cache, or offline snapshot).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Search keywords, e.g. '10k 0402 基础' or 'AMS1117-3.3'"},
                 "live_eda": {"type": "boolean", "default": False},
+                "live_pricing": {"type": "boolean", "default": False},
                 "limit": {"type": "integer", "default": 5},
             },
             "required": ["query"],
@@ -113,7 +118,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
 
 def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     if name == "jlc_bom_inspect":
-        parsed = parse_eprj3_project(arguments["project_dir"])
+        with open_project_workspace(arguments["project_dir"]) as (work_dir, _is_epro2, _out_epro2):
+            parsed = parse_eprj3_project(work_dir)
         return {
             "project_name": parsed.project_name,
             "component_count": len(parsed.components),
@@ -122,39 +128,60 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         }
 
     if name == "jlc_bom_audit":
-        agent = BomOptimizationAgent(use_live_eda=bool(arguments.get("live_eda", False)))
-        return agent.audit(arguments["project_dir"], board_qty=int(arguments.get("board_qty", 5)))
+        agent = BomOptimizationAgent(
+            use_live_eda=bool(arguments.get("live_eda", False)),
+            use_live_pricing=bool(arguments.get("live_pricing", False)),
+        )
+        with open_project_workspace(arguments["project_dir"]) as (work_dir, _is_epro2, _out_epro2):
+            return agent.audit(work_dir, board_qty=int(arguments.get("board_qty", 5)))
 
     if name == "jlc_bom_optimize":
         agent = BomOptimizationAgent(
             provider=str(arguments.get("provider", "deterministic")),
             model=arguments.get("model"),
             use_live_eda=bool(arguments.get("live_eda", False)),
+            use_live_pricing=bool(arguments.get("live_pricing", False)),
         )
-        res = agent.optimize(
-            arguments["project_dir"],
-            board_qty=int(arguments.get("board_qty", 5)),
-            apply=bool(arguments.get("apply", False)),
-        )
+        with open_project_workspace(
+            arguments["project_dir"], repack_output=arguments.get("output_epro2")
+        ) as (work_dir, is_epro2, out_epro2):
+            res = agent.optimize(
+                work_dir,
+                board_qty=int(arguments.get("board_qty", 5)),
+                apply=bool(arguments.get("apply", False)),
+            )
+            packed_path = None
+            if is_epro2 and bool(arguments.get("apply", False)) and res.applied and out_epro2 is not None:
+                packed_path = pack_epro2(work_dir, out_epro2)
         out = res.to_dict()
         out["markdown_report"] = render_markdown_report(res)
+        if packed_path is not None:
+            out["output_epro2"] = str(packed_path)
         return out
 
     if name == "jlc_bom_verify":
-        rep = verify_project_after_patch(
-            arguments["project_dir"],
-            eda_client=EasyEdaCliClient(),
-        )
+        with open_project_workspace(arguments["project_dir"]) as (work_dir, _is_epro2, _out_epro2):
+            rep = verify_project_after_patch(
+                work_dir,
+                eda_client=EasyEdaCliClient(),
+            )
         return rep.to_dict()
 
     if name == "jlc_catalog_search":
         live = bool(arguments.get("live_eda", False))
+        live_pricing = bool(arguments.get("live_pricing", False))
         limit = int(arguments.get("limit", 5))
         q = str(arguments["query"]).strip()
-        catalog = PartCatalog(use_live=live)
+        catalog = PartCatalog(use_live=live, use_live_pricing=live_pricing)
         if live:
             parts = catalog.live_search_keywords([q], limit=limit)
+            if live_pricing and parts:
+                catalog.enrich_live_pricing([p.lcsc_part for p in parts])
+                parts = [catalog.get(p.lcsc_part) or p for p in parts]
             return {"source": "live_lceda_cli", "count": len(parts), "parts": [p.to_dict() for p in parts]}
+        if live_pricing:
+            parts = catalog.live_search_pricing_api(q, limit=limit)
+            return {"source": "live_jlc_api", "count": len(parts), "parts": [p.to_dict() for p in parts]}
         ql = q.lower().split()
         matched = []
         for p in catalog.parts_by_lcsc.values():
@@ -164,13 +191,12 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return {"source": "builtin_snapshot", "count": len(matched[:limit]), "parts": matched[:limit]}
 
     if name == "jlc_bom_export_csv":
-        parsed = parse_eprj3_project(arguments["project_dir"])
+        with open_project_workspace(arguments["project_dir"]) as (work_dir, _is_epro2, _out_epro2):
+            parsed = parse_eprj3_project(work_dir)
         return export_jlc_smt_bom_csv(parsed.components, arguments["output_path"])
 
     if name == "jlc_bom_rollback":
-        from pathlib import Path
-
-        root = Path(arguments["project_dir"]).resolve()
+        root = resolve_project_dir(arguments["project_dir"])
         broot = root / ".jlc_bom_pilot_backup"
         snaps = sorted([p for p in broot.iterdir() if p.is_dir()], reverse=True) if broot.exists() else []
         if not snaps:
