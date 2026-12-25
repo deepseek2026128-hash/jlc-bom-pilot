@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>JLC-BOM-Pilot 供应链优化可视化报告</title>
+<style>
+  :root { --bg:#0b1120; --panel:#111827; --border:#1f2937; --text:#e5e7eb; --muted:#9ca3af; --accent:#38bdf8; --green:#22c55e; --red:#ef4444; --amber:#f59e0b; --purple:#a855f7; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); line-height:1.55; }
+  .wrap { max-width:1240px; margin:0 auto; padding:28px 20px 56px; }
+  header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-end; gap:12px; border-bottom:1px solid var(--border); padding-bottom:16px; margin-bottom:22px; }
+  h1 { margin:0; font-size:24px; color:#f8fafc; }
+  h2 { margin:0 0 14px; font-size:17px; color:#f1f5f9; }
+  .tag { display:inline-block; font-size:12px; padding:3px 9px; border-radius:999px; background:#1e293b; color:var(--accent); border:1px solid #334155; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:14px; margin-bottom:22px; }
+  .kpi { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:16px; }
+  .kpi-title { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .kpi-val { font-size:26px; font-weight:700; margin-top:6px; color:#f8fafc; }
+  .kpi-sub { font-size:12px; color:var(--green); margin-top:4px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:18px; margin-bottom:18px; }
+  .vol-row { display:grid; grid-template-columns:68px 1fr 150px; gap:12px; align-items:center; margin-bottom:10px; }
+  .vol-label { font-weight:600; color:#cbd5e1; }
+  .bar-track { background:#1e293b; border-radius:6px; overflow:hidden; margin:3px 0; }
+  .bar { font-size:12px; padding:3px 8px; white-space:nowrap; font-weight:600; color:#fff; }
+  .bar.before { background:linear-gradient(90deg,#64748b,#475569); }
+  .bar.after { background:linear-gradient(90deg,#0284c7,#22c55e); }
+  .vol-save { text-align:right; font-weight:600; color:var(--green); font-size:13px; }
+  .guard-item { border-left:3px solid var(--red); background:#1f1215; padding:10px 12px; border-radius:6px; margin-bottom:8px; }
+  .guard-reason { font-size:12px; color:#fca5a5; margin-top:4px; }
+  .toolbar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; align-items:center; }
+  .toolbar button { background:#1e293b; color:var(--text); border:1px solid #334155; border-radius:8px; padding:6px 12px; cursor:pointer; font-size:13px; }
+  .toolbar button.active { background:var(--accent); color:#0b1120; font-weight:700; border-color:var(--accent); }
+  .toolbar input { margin-left:auto; background:#0f172a; color:var(--text); border:1px solid #334155; border-radius:8px; padding:6px 12px; font-size:13px; min-width:220px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:10px 8px; border-bottom:1px solid var(--border); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; font-size:12px; }
+  code { font-family:ui-monospace,SFMono-Regular,Consolas,monospace; background:#1e293b; padding:2px 5px; border-radius:4px; color:#7dd3fc; }
+  .sub { font-size:11px; color:var(--muted); margin-top:2px; }
+  .badge { display:inline-block; font-size:11px; font-weight:700; padding:2px 7px; border-radius:6px; }
+  .badge.ok { background:#14532d; color:#86efac; }
+  .badge.purple { background:#3b0764; color:#d8b4fe; }
+  .badge.danger { background:#7f1d1d; color:#fecaca; }
+  .badge.warn { background:#78350f; color:#fde68a; }
+  .badge.neutral { background:#1e293b; color:#cbd5e1; }
+  .ver-list { list-style:none; padding:0; margin:0 0 8px; }
+  .ver-list li { margin-bottom:6px; }
+  .muted { color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>JLC-BOM-Pilot 供应链优化可视化报告</h1>
+      <div class="sub">工程：D:\jlc\examples\case2_typec_pd_power | 引擎：deterministic (rule-engine-v1) | 模式：offline_deterministic_catalog</div>
+    </div>
+    <span class="tag">#嘉立创EDA AI生态热身赛 · AI Agent 赛道</span>
+  </header>
+
+  <section class="kpis">
+    <div class="kpi">
+      <div class="kpi-title">基础库覆盖率 (Basic Coverage)</div>
+      <div class="kpi-val">0.0% → 75.0%</div>
+      <div class="kpi-sub">提升 +75.0%（Unique ID 100% 守恒）</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-title">SMT 扩展库换料费</div>
+      <div class="kpi-val">¥140 → ¥40</div>
+      <div class="kpi-sub">直降 ¥100.00 (-71.4%)</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-title">5 片打样综合估算节省</div>
+      <div class="kpi-val">¥100.87</div>
+      <div class="kpi-sub">¥153.12 → ¥52.25</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-title">确定性电气安全门禁拦截</div>
+      <div class="kpi-val">10 项</div>
+      <div class="kpi-sub">缺货 0→0 | 伪编号 0→0</div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>一、 多批量贴片成本曲线（5 / 20 / 100 / 500 片对比）</h2>
+    
+            <div class="vol-row">
+              <div class="vol-label">5 片</div>
+              <div class="vol-bars">
+                <div class="bar-track"><div class="bar before" style="width:10.5%">优化前 ¥153.12</div></div>
+                <div class="bar-track"><div class="bar after" style="width:4.0%">优化后 ¥52.25</div></div>
+              </div>
+              <div class="vol-save">省 ¥100.87 (65.9%)</div>
+            </div>
+            
+            <div class="vol-row">
+              <div class="vol-label">20 片</div>
+              <div class="vol-bars">
+                <div class="bar-track"><div class="bar before" style="width:13.3%">优化前 ¥192.50</div></div>
+                <div class="bar-track"><div class="bar after" style="width:6.1%">优化后 ¥88.98</div></div>
+              </div>
+              <div class="vol-save">省 ¥103.52 (53.8%)</div>
+            </div>
+            
+            <div class="vol-row">
+              <div class="vol-label">100 片</div>
+              <div class="vol-bars">
+                <div class="bar-track"><div class="bar before" style="width:27.7%">优化前 ¥402.50</div></div>
+                <div class="bar-track"><div class="bar after" style="width:19.6%">优化后 ¥284.90</div></div>
+              </div>
+              <div class="vol-save">省 ¥117.60 (29.2%)</div>
+            </div>
+            
+            <div class="vol-row">
+              <div class="vol-label">500 片</div>
+              <div class="vol-bars">
+                <div class="bar-track"><div class="bar before" style="width:100.0%">优化前 ¥1452.50</div></div>
+                <div class="bar-track"><div class="bar after" style="width:87.1%">优化后 ¥1264.50</div></div>
+              </div>
+              <div class="vol-save">省 ¥188.00 (12.9%)</div>
+            </div>
+            
+  </section>
+
+  <section class="card">
+    <h2>二、 确定性电气安全门禁拦截记录（防烧板保护审计）</h2>
+    
+                <div class="guard-item">
+                  <span class="badge danger">BLOCKED</span>
+                  <strong>C1</strong> 拦截危险候选
+                  <code>C96446</code>
+                  (Basic Part, 25V)
+                  <div class="guard-reason">R04: Rail voltage derating violated! Net rail=20V requires &gt;= 30V (1.5x), candidate is only 25V；R04: Capacitor voltage rating downgraded (original=50V -&gt; candidate=25V)</div>
+                </div>
+                
+                <div class="guard-item">
+                  <span class="badge danger">BLOCKED</span>
+                  <strong>C1</strong> 拦截危险候选
+                  <code>C19702</code>
+                  (Basic Part, 10V)
+                  <div class="guard-reason">R04: Rail voltage derating violated! Net rail=20V requires &gt;= 30V (1.5x), candidate is only 10V；R04: Capacitor voltage rating downgraded (original=50V -&gt; candidate=10V)</div>
+                </div>
+                
+                <div class="guard-item">
+                  <span class="badge danger">BLOCKED</span>
+                  <strong>C2</strong> 拦截危险候选
+                  <code>C15850</code>
+                  (Basic Part, 25V)
+                  <div class="guard-reason">R04: Rail voltage derating violated! Net rail=20V requires &gt;= 30V (1.5x), candidate is only 25V；R04: Capacitor voltage rating downgraded (original=50V -&gt; candidate=25V)</div>
+                </div>
+                
+                <div class="guard-item">
+                  <span class="badge danger">BLOCKED</span>
+                  <strong>C3</strong> 拦截危险候选
+                  <code>C1525</code>
+                  (Basic Part, 16V)
+                  <div class="guard-reason">R04: Rail voltage derating violated! Net rail=20V requires &gt;= 30V (1.5x), candidate is only 16V；R04: Capacitor voltage rating downgraded (original=50V -&gt; candidate=16V)</div>
+                </div>
+                
+                <div class="guard-item">
+                  <span class="badge danger">BLOCKED</span>
+                  <strong>R1</strong> 拦截危险候选
+                  <code>C54920813</code>
+                  (Extended Part, 50V)
+                  <div class="guard-reason">R05: Tolerance downgraded (±1.0% -&gt; ±5.0%)</div>
+                </div>
+                
+                <div class="guard-item">
+                  <span class="badge danger">BLOCKED</span>
+                  <strong>R1</strong> 拦截危险候选
+                  <code>C325524</code>
+                  (Extended Part, 50V)
+                  <div class="guard-reason">R01: Candidate C325524 is unavailable (status=out_of_stock, stock=0)；R05: Tolerance downgraded (±1.0% -&gt; ±5.0%)</div>
+                </div>
+                
+                <div class="guard-item">
+                  <span class="badge danger">BLOCKED</span>
+                  <strong>R2</strong> 拦截危险候选
+                  <code>C54920813</code>
+                  (Extended Part, 50V)
+                  <div class="guard-reason">R05: Tolerance downgraded (±1.0% -&gt; ±5.0%)</div>
+                </div>
+                
+                <div class="guard-item">
+                  <span class="badge danger">BLOCKED</span>
+                  <strong>R2</strong> 拦截危险候选
+                  <code>C325524</code>
+                  (Extended Part, 50V)
+                  <div class="guard-reason">R01: Candidate C325524 is unavailable (status=out_of_stock, stock=0)；R05: Tolerance downgraded (±1.0% -&gt; ±5.0%)</div>
+                </div>
+                
+                <div class="guard-item">
+                  <span class="badge danger">BLOCKED</span>
+                  <strong>R3</strong> 拦截危险候选
+                  <code>C328417</code>
+                  (Extended Part, 75V)
+                  <div class="guard-reason">R06: Power rating downgraded (62.5mW -&gt; 60.0mW)</div>
+                </div>
+                
+                <div class="guard-item">
+                  <span class="badge danger">BLOCKED</span>
+                  <strong>U2</strong> 拦截危险候选
+                  <code>C5205141</code>
+                  (Extended Part, )
+                  <div class="guard-reason">R01: Candidate C5205141 is unavailable (status=out_of_stock, stock=0)</div>
+                </div>
+                
+  </section>
+
+  <section class="card">
+    <h2>三、 逐器件优化明细（支持筛选与搜索）</h2>
+    <div class="toolbar">
+      <button class="active" onclick="filterRows('all', this)">全部 (8)</button>
+      <button onclick="filterRows('replace', this)">基础库替换</button>
+      <button onclick="filterRows('consolidate', this)">料号合并</button>
+      <button onclick="filterRows('keep', this)">安全保留</button>
+      <button onclick="filterRows('blocked', this)">含门禁拦截</button>
+      <input id="searchBox" type="text" placeholder="搜索位号 / C编号 / 理由..." oninput="applySearch()" />
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>位号 / Unique ID</th><th>动作</th><th>原器件</th><th>目标器件</th><th>规格 / 封装</th><th>安全门禁</th><th>工程理由与证据链</th>
+        </tr>
+      </thead>
+      <tbody id="bomBody">
+        
+            <tr data-action="keep" data-blocked="1">
+              <td><strong>C1</strong><div class="sub">gge1003</div></td>
+              <td><span class="badge neutral">keep</span></td>
+              <td><code>C96123</code><div class="sub">Extended Part</div></td>
+              <td>—</td>
+              <td>10uF / 0603</td>
+              <td><span class='badge danger'>拦截 2 项</span></td>
+              <td>保持原器件 C96123：同封装基础库候选均未通过电气安全门禁（已拦截：C96446(R04: Rail voltage derating violated! Net rail=20V requires &gt;= 30V (1.5x), candidate is only 25V); C19702(R04: Rail voltage derating violated! Net rail=20V requires &gt;= 30V (1.5x), candidate is only 10V)）。 若需降本，可人工评估调整 PCB 焊盘至更大封装（如 0805 50V 基础库 C440198）。</td>
+            </tr>
+            
+            <tr data-action="replace" data-blocked="1">
+              <td><strong>C2</strong><div class="sub">gge1004</div></td>
+              <td><span class="badge ok">replace</span></td>
+              <td><code>C54916824</code><div class="sub">Extended Part</div></td>
+              <td><code>C440198</code> <span class='sub'>Basic Part</span></td>
+              <td>10uF / 0805</td>
+              <td><span class='badge danger'>拦截 1 项</span></td>
+              <td>升级为立创基础库（免 SMT 换料费） → C440198（muRata(村田) GRM21BR61H106KE43L，封装 0805，电气安全门禁全项通过；同时安全门禁拦截了 1 个不达标候选（如耐压/介质/伪号不符））。</td>
+            </tr>
+            
+            <tr data-action="replace" data-blocked="1">
+              <td><strong>C3</strong><div class="sub">gge1005</div></td>
+              <td><span class="badge ok">replace</span></td>
+              <td><code>C159001</code><div class="sub">Extended Part</div></td>
+              <td><code>C307331</code> <span class='sub'>Basic Part</span></td>
+              <td>100nF / 0402</td>
+              <td><span class='badge danger'>拦截 1 项</span></td>
+              <td>升级为立创基础库（免 SMT 换料费） → C307331（SAMSUNG(三星) CL05B104KB54PNC，封装 0402，电气安全门禁全项通过；同时安全门禁拦截了 1 个不达标候选（如耐压/介质/伪号不符））。</td>
+            </tr>
+            
+            <tr data-action="replace" data-blocked="1">
+              <td><strong>R1</strong><div class="sub">gge1006</div></td>
+              <td><span class="badge ok">replace</span></td>
+              <td><code>C325521</code><div class="sub">Extended Part</div></td>
+              <td><code>C25905</code> <span class='sub'>Basic Part</span></td>
+              <td>5.1kΩ / 0402</td>
+              <td><span class='badge danger'>拦截 2 项</span></td>
+              <td>升级为立创基础库（免 SMT 换料费） → C25905（UNI-ROYAL(厚声) 0402WGF5101TCE，封装 0402，电气安全门禁全项通过；同时安全门禁拦截了 2 个不达标候选（如耐压/介质/伪号不符））。</td>
+            </tr>
+            
+            <tr data-action="replace" data-blocked="1">
+              <td><strong>R2</strong><div class="sub">gge1007</div></td>
+              <td><span class="badge ok">replace</span></td>
+              <td><code>C325521</code><div class="sub">Extended Part</div></td>
+              <td><code>C25905</code> <span class='sub'>Basic Part</span></td>
+              <td>5.1kΩ / 0402</td>
+              <td><span class='badge danger'>拦截 2 项</span></td>
+              <td>升级为立创基础库（免 SMT 换料费） → C25905（UNI-ROYAL(厚声) 0402WGF5101TCE，封装 0402，电气安全门禁全项通过；同时安全门禁拦截了 2 个不达标候选（如耐压/介质/伪号不符））。</td>
+            </tr>
+            
+            <tr data-action="replace" data-blocked="1">
+              <td><strong>R3</strong><div class="sub">gge1008</div></td>
+              <td><span class="badge ok">replace</span></td>
+              <td><code>C6961669</code><div class="sub">Extended Part</div></td>
+              <td><code>C25744</code> <span class='sub'>Basic Part</span></td>
+              <td>10kΩ / 0402</td>
+              <td><span class='badge danger'>拦截 1 项</span></td>
+              <td>升级为立创基础库（免 SMT 换料费） → C25744（UNI-ROYAL(厚声) 0402WGF1002TCE，封装 0402，电气安全门禁全项通过；同时安全门禁拦截了 1 个不达标候选（如耐压/介质/伪号不符））。</td>
+            </tr>
+            
+            <tr data-action="keep" data-blocked="0">
+              <td><strong>U1</strong><div class="sub">gge1001</div></td>
+              <td><span class="badge neutral">keep</span></td>
+              <td><code>C2681561</code><div class="sub">Extended Part</div></td>
+              <td>—</td>
+              <td>CH224K / ESSOP-10</td>
+              <td><span class='badge ok'>PASS</span></td>
+              <td>保持原器件 C2681561（专用 IC 或同封装暂无更优基础库现货替代）。</td>
+            </tr>
+            
+            <tr data-action="replace" data-blocked="1">
+              <td><strong>U2</strong><div class="sub">gge1002</div></td>
+              <td><span class="badge ok">replace</span></td>
+              <td><code>C2891839</code><div class="sub">Extended Part</div></td>
+              <td><code>C6186</code> <span class='sub'>Basic Part</span></td>
+              <td>3.3V / SOT-223</td>
+              <td><span class='badge danger'>拦截 1 项</span></td>
+              <td>升级为立创基础库（免 SMT 换料费） → C6186（Advanced Monolithic Systems AMS1117-3.3，封装 SOT-223，电气安全门禁全项通过；同时安全门禁拦截了 1 个不达标候选（如耐压/介质/伪号不符））。</td>
+            </tr>
+            
+      </tbody>
+    </table>
+  </section>
+
+  
+</div>
+<script>
+let currentFilter = 'all';
+function filterRows(mode, btn) {
+  currentFilter = mode;
+  document.querySelectorAll('.toolbar button').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  applySearch();
+}
+function applySearch() {
+  const q = (document.getElementById('searchBox').value || '').toLowerCase();
+  document.querySelectorAll('#bomBody tr').forEach(tr => {
+    const act = tr.getAttribute('data-action');
+    const blk = tr.getAttribute('data-blocked') === '1';
+    const matchFilter = currentFilter === 'all' || (currentFilter === 'blocked' ? blk : act === currentFilter);
+    const matchText = !q || tr.innerText.toLowerCase().includes(q);
+    tr.style.display = (matchFilter && matchText) ? '' : 'none';
+  });
+}
+</script>
+</body>
+</html>

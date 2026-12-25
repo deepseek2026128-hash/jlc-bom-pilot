@@ -1,0 +1,43 @@
+name: JLC-BOM-Pilot CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package in editable mode
+        run: pip install -e .
+
+      - name: Run full unittest suite (unit + E2E + safety gate + ReAct + MCP + rollback)
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -v
+
+      - name: Smoke test CLI commands across all 4 .eprj3 benchmarks
+        run: |
+          jlc-bom-pilot inspect examples/case1_esp32_iot_node
+          jlc-bom-pilot audit examples/case2_typec_pd_power --qty 5
+          jlc-bom-pilot optimize examples/case3_sensor_hub_shortage --qty 5 --output-html /tmp/case3.html --export-bom /tmp/case3_bom.csv
+          jlc-bom-pilot optimize examples/case4_motor_24v_driver --qty 5 --json > /tmp/case4.json
+          jlc-bom-pilot verify examples/case4_motor_24v_driver --no-eda-verify
+
+      - name: Run Baseline A/B Ablation Benchmark
+        env:
+          PYTHONPATH: src:.
+        run: python -m eval.ablation_benchmark

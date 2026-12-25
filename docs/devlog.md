@@ -21,3 +21,15 @@
 - **实机验证通过**：
   - 实测 `R1` (`C6961669`→`C25744`, `Basic Part`)、`U1` (`C2891839`→`C6186`, `Basic Part`) 全部成功，耗时 `1622 ms`，`Unique ID`（`gge1`/`gge2`）100% 守恒，原理图 DRC `errorCount = 0`。
   - 同步新增 `jlc-bom-pilot sessions` CLI 命令与 `tests/test_eda_session_bridge.py`，全量 16 项自动化测试全部通过。
+
+## 2026-12-25 · Phase 3 — 物理感知安全门禁、实时 GUI/PCB 闭环、可视化仪表盘、消融实验与 CI
+- **安全门禁物理引擎升级（`R06/R07/R09`）**：
+  - 新增电阻高压轨最坏功耗 $V^2/R$ 热裕量预警（`R06_THERMAL`）、II 类 MLCC 陶瓷电容 DC-Bias 容值衰减预警（`R07_DC_BIAS`）、二极管/MOSFET 反向耐压与额定电流 SOA 硬拦截（`R09_SEMICONDUCTOR_SOA`，实测精准拦截 3A `SS34` 降级为 1A `SS14`）。
+  - 新增第 4 个真实 `.eprj3` 验收工程 `examples/case4_motor_24v_driver`（24V 工业电机驱动板），经 `lceda-pro format validate` 实测 `0 ERROR, 0 WARNING`。
+- **实时编辑器与 PCB 闭环（`live-optimize`）**：
+  - 扩展 `EasyEdaCliClient` 支持 `read_active_schematic_components`（直读当前打开的原理图器件与引脚网络）与 `sync_pcb_and_drc`（`eda.pcb_Document.importChanges(uuid, true)` + `eda.pcb_Drc.checkDetailed`）。
+- **工程交付与可视化升级**：
+  - 新增 `src/jlc_bom_pilot/reporting.py`：单文件深色交互式 HTML 仪表盘（含 5/20/100/500 片多批量成本曲线、安全门禁拦截警报区、可筛选搜索明细表）、嘉立创 SMT 标准分组 BOM CSV 导出（UTF-8-SIG Excel 兼容），以及一等公民 `rollback` CLI 与 2 个新 MCP 工具（总计 7 个 MCP 工具）。
+- **基线消融实验 & GitHub Actions CI**：
+  - 新增 `eval/ablation_benchmark.py` 产出 `ABLATION_REPORT.md`：4 工程 35 颗器件实测证明无门禁基线会触发 9 起致命电气隐患，JLC-BOM-Pilot 拦截 27 项危险候选、实现 0 隐患且 5 片打样累计省 ¥544.50。
+  - 新增 `.github/workflows/ci.yml`（Python 3.10 / 3.12 / 3.13 矩阵测试）、`LICENSE` 与 `docs/demo-video-script.md`，全量 20 项自动化测试（含 ReAct 驳回自纠测试）全部通过。

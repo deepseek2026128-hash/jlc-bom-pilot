@@ -5,7 +5,8 @@
   "cases": [
     "examples/case1_esp32_iot_node",
     "examples/case2_typec_pd_power",
-    "examples/case3_sensor_hub_shortage"
+    "examples/case3_sensor_hub_shortage",
+    "examples/case4_motor_24v_driver"
   ],
   "targets": [
     { "provider": "deterministic", "model": "rule-engine-v1", "enabled": true },

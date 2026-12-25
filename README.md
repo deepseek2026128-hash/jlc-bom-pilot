@@ -1,79 +1,60 @@
 # JLC-BOM-Pilot（立创 BOM 智优 Agent）
 
+[![CI](https://github.com/deepseek2026128-hash/jlc-bom-pilot/actions/workflows/ci.yml/badge.svg)](https://github.com/deepseek2026128-hash/jlc-bom-pilot/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
+![EasyEDA Pro](https://img.shields.io/badge/EasyEDA%20Pro%20CLI-v4.1.140%20Verified-brightgreen)
+![License](https://img.shields.io/badge/License-MIT-green)
+
 **#嘉立创EDA AI生态热身赛** · **AI Agent 赛道（Agent / Skill / Workflow）**
 
 > 面向 **嘉立创 EDA 专业版（`.eprj3` & 原生 CLI）** 与 **立创商城 / 嘉立创 SMT 供应链** 的 AI 硬件 BOM 降本、缺货平替与基础库优化 Agent。
-> **核心理念**：大模型做供应链决策与中文工程解释，确定性电气安全门禁守住硬件零容错底线，原生 `.eprj3` 增量回写 + `lceda-pro format validate` 闭环验证，失败自动字节级回滚。
+> **核心理念**：大模型负责供应链推理与中文工程解释，确定性物理/电气安全门禁（`R01~R10`）守住硬件零容错底线，原生 `.eprj3` / 实时编辑器两段式安全回写 + 官方 `lceda-pro format validate` & `sch_Drc` 双重验证，失败自动字节级回滚。
 
 ---
 
-## 一、 为什么做 JLC-BOM-Pilot？
+## 一、 核心痛点与差异化价值
 
 在“嘉立创 EDA 画图 → 立创商城选料 → 嘉立创 SMT 贴片”的真实研发闭环中，硬件工程师高频踩坑：
-1. **SMT 扩展库换料费爆炸**：随手选了十几种扩展库（Extended Part）阻容和 LDO，5 片打样光换料费就要多花 ¥140~¥300+。
-2. **缺货/停产与社区伪编号埋雷**：复刻开源工程或老项目改版时，BOM 混入零库存料号或 `C99xxxxxxx` 社区伪编号，直到 SMT 下单才被迫返工。
-3. **纯 LLM 盲选极易烧板**：普通 AI 聊天助手只看“容值+封装”，常把 **20V PD VBUS 轨上的 50V 电容错降级为 10V/16V 基础库电容**，或者把 `X7R` 降级成 `Y5V`、把 0603 错换成 0805。
+1. **SMT 扩展库换料费居高不下**：随手选了十几种扩展库（Extended Part）阻容、二极管与 LDO，5 片打样光换料费就要多花 ¥140~¥300+。
+2. **缺货/停产与社区伪编号埋雷**：复刻开源工程或老板改版时，BOM 混入零库存料号或立创社区伪编号（`C99xxxxxxx`），直到下单才被迫返工。
+3. **纯 LLM / 朴素脚本盲选极易烧板**：无安全门禁的 AI 选型在 4 块实测板卡中触发了 **9 起致命电气隐患**（例如把 20V/24V 电源轨上的 50V 电容错降级为 10V/25V 基础库，或把 3A 肖特基 `SS34` 错降级为 1A `SS14`）。
 
-**JLC-BOM-Pilot** 构建了完整的工程闭环：
+### JLC-BOM-Pilot 亮点总览
 - **零第三方重依赖**（纯 Python 3.10+ 标准库），1 秒安装，跨平台即开即用；
-- **原生对接嘉立创 EDA 专业版 v4.1.70+ CLI**（实测版本 `4.1.140.8cc86230`）：实时调用 `eda.lib_Device.batchSearchDevices` 检索立创基础库/扩展库，并调用 `lceda-pro format validate` 做官方格式门禁；
-- **三种宿主接入形态**：独立 CLI（`jlc-bom-pilot`）、标准 **MCP Server（stdio）**、通用 **Agent Skill（`skills/jlc-bom-pilot/SKILL.md`）**，兼容 Google Antigravity、Claude Code、Cursor、Codex、OpenClaw、Trae、Windsurf；
-- **全球 10 家模型厂商统一适配 + 同任务自动化评测矩阵**（`eval/run_matrix.py`）。
+- **物理感知电气安全门禁（`R01~R10`）**：自动从原理图导线网络推断电源轨电压（`VBUS_20V`、`VIN_24V` 等），执行 **1.5× 轨压降额**、**介质等级不降级（C0G > X7R > X5R > Y5V）**、**MLCC DC-Bias 预警**、**电阻热功率 $V^2/R$ 预警**、**二极管/MOSFET 电压与电流 SOA 校验**、**LDO 引脚族与电流校验**、**拦截 `C99` 伪编号**，并在模型选错时触发 **ReAct 自纠循环**；
+- **双通道原生 EDA 深度闭环（实测 `lceda-pro` v4.1.140）**：
+  - **离线/文件通道**：确定性 `.eprj3` V3 日志解析 + `ticket+1` 增量回写 + 自动快照备份与一键 `rollback` + 官方 `lceda-pro format validate`（0 Error, 0 Warning）；
+  - **在线实时会话通道（`live-optimize`）**：直连当前打开的嘉立创 EDA 桌面客户端，攻克原生 `replace` 对跨厂家符号外框 >5% 容差返回 `REPLACE_REJECTED` 的真实工程痛点，实现**两段式安全替换**（`replace` → 剥离 9 个结构保留键的 `update`），100% 保留 `Unique ID` 与网表，并联动 `eda.sch_Drc.check` 与 `eda.pcb_Document.importChanges` + `pcb_Drc.checkDetailed`；
+- **工程交付一键就绪**：自动生成**深色交互式单文件 HTML 可视化仪表盘**（含 5/20/100/500 片多批量成本曲线、安全门禁拦截审计、可搜索筛选明细表）+ **嘉立创 SMT 标准分组 BOM CSV**；
+- **全生态宿主兼容 & 10 家全球模型厂商矩阵**：CLI + 标准 **MCP Server（7 个工具）** + 通用 **Agent Skill**（兼容 Antigravity / Claude Code / Cursor / Codex / OpenClaw / Trae / Windsurf）+ `eval/run_matrix.py` 一键同任务评测。
 
 ---
 
-## 二、 系统架构
+## 二、 4 个真实 `.eprj3` 验收工程实测与基线消融对比
 
-```text
-宿主层: CLI (jlc-bom-pilot) | MCP Server (JSON-RPC stdio) | Agent Skill (SKILL.md)
-                                      │
-                                      ▼
-推理层: Multi-Provider LLM Adapter (10家全球厂商统一适配) + ReAct 门禁驳回自纠循环
-                                      │
-                                      ▼
-门禁层: 确定性电气安全门禁 (R01~R10) + 嘉立创 SMT 换料费与冗余合并核算引擎
-        • R01 拦截 C99 伪编号与零库存    • R02 严格封装匹配 (禁止跨封装毁焊盘)
-        • R03 阻值/容值/输出电压精确匹配  • R04 高压轨 1.5x 耐压降额 (如 20V→>=30V)
-        • R05 精度不降级 · R06 功率不降级 • R07 介质不降级 (C0G>X7R>X5R>Y5V)
-        • R08 LDO 引脚族/电流/输入耐压校验
-                                      │
-                                      ▼
-EDA 底座: .eprj3 V3 日志解析器 + ticket+1 增量回写器 (Unique ID/网表100%守恒)
-          + 快照备份/一键回滚 + lceda-pro CLI Bridge (batchSearchDevices / format validate)
-```
+> 完整消融分析见 [`ABLATION_REPORT.md`](ABLATION_REPORT.md)；交互式可视化报告示例见 [`docs/sample_report_case2.html`](docs/sample_report_case2.html)。
+
+| 测试工程 | 核心验证场景 | 无门禁基线致命隐患 | JLC-BOM-Pilot 拦截危险候选 | JLC-BOM-Pilot 隐患 | 基础库覆盖率 | SMT 换料费 (5片) | 综合节省 (5片) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | ---: |
+| `examples/case1_esp32_iot_node` | ESP32-C3 物联网节点：批量扩展库阻容 + LDO 降本 | 2 起 | 7 项 | **0** | **10.0% → 90.0%** | **¥180 → ¥20** | **¥161.29** |
+| `examples/case2_typec_pd_power` | Type-C PD 20V 供电板：**20V 轨 1.5× (30V) 耐压门禁** | 3 起 | 10 项 | **0** | **0.0% → 75.0%** | **¥140 → ¥40** | **¥100.87** |
+| `examples/case3_sensor_hub_shortage` | 工业传感器采集板：**缺货平替 + `C99` 伪编号拦截 + 3合1合并** | 1 起 | 5 项 | **0** | **0.0% → 88.9%** | **¥180 → ¥20** | **¥160.28** |
+| `examples/case4_motor_24v_driver` | 24V 直流电机驱动板：**24V 轨 (36V) + 肖特基 3A SOA + MOSFET** | 3 起 | 5 项 | **0** | **0.0% → 75.0%** | **¥160 → ¥40** | **¥122.06** |
+| **汇总（35 颗器件）** | **全部 4 个工程均通过 `lceda-pro format validate` (0 Error, 0 Warning)** | **9 起烧板风险** | **27 项拦截** | **0（零隐患）** | — | **累计省 ¥540** | **¥544.50** |
 
 ---
 
-## 三、 3 个可一键复现的真实 `.eprj3` 验收案例（实测结果）
+## 三、 快速上手与一键复现（AI 初审 / 评委复现指南）
 
-> 以下结果均经本地 `lceda-pro` v4.1.140.8cc86230 实时联调（`--live --apply`）与官方 `lceda-pro format validate` 实测验证（均为 **0 ERROR, 0 WARNING**）：
-
-| 测试工程 | 核心验证场景 | 基础库覆盖率 | SMT 换料费 (5片) | 综合节省 (5片) | 关键门禁与验证结果 |
-| :--- | :--- | :---: | :---: | :---: | :--- |
-| `examples/case1_esp32_iot_node` | ESP32-C3 物联网节点：批量扩展库阻容 + LDO 基础库降本 | **10.0% → 90.0%** | **¥180 → ¥20 (-88.9%)** | **¥161.29** | U1(ESP32) 安全保留，U2/R1~R4/C1~C3 全部无损升级基础库；`Unique ID` & 网表 100% 守恒 |
-| `examples/case2_typec_pd_power` | Type-C PD 20V 供电板：**高压轨 1.5x 耐压降额安全门禁** | **0.0% → 75.0%** | **¥140 → ¥40 (-71.4%)** | **¥100.87** | **100% 拦截**将 20V 轨 0603 电容 C1 降级为 10V(`C19702`)/25V(`C96446`) 的致命错误；同时安全将 0805 C2 升级为 50V 基础库 `C440198`、C3 升级为 50V `C307331` |
-| `examples/case3_sensor_hub_shortage` | 工业传感器采集板：**缺货平替 + `C99` 伪编号拦截 + 3 合 1 料号合并** | **0.0% → 88.9%** | **¥180 → ¥20 (-88.9%)** | **¥160.28** | 100% 清除伪编号 `C9900003397`(U1→`C6186`) 与 2 颗缺货器件(R1/R2)；将 3 种不同扩展库 10k 0402 合并为 1 种基础库 `C25744` |
-
----
-
-## 四、 快速上手与一键复现（AI 初审 / 评委复现指南）
-
-### 1. 安装（无需编译，无第三方依赖）
+### 1. 安装（纯 Python 标准库，零编译、零第三方依赖）
 
 ```bash
 git clone https://github.com/deepseek2026128-hash/jlc-bom-pilot.git
 cd jlc-bom-pilot
 pip install -e .
-# 若不方便 pip install，直接设置 PYTHONPATH=src 即可用 python -m jlc_bom_pilot 运行
 ```
 
-### 2. 检查环境与嘉立创 EDA CLI 连通性
-
-```bash
-python -m jlc_bom_pilot doctor
-```
-
-### 3. 一键运行全部 14 项自动化验收测试（单元测试 + 3 大案例端到端 + 回滚 + MCP）
+### 2. 一键运行全部 20 项自动化验收测试
 
 ```bash
 # Windows PowerShell
@@ -83,47 +64,54 @@ $env:PYTHONPATH="src"; python -m unittest discover -s tests -v
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
 
-### 4. 运行 3 个独立测试案例（可先 Dry-Run 预演，或加 `--apply` 真实回写工程）
+### 3. 核心 CLI 命令一览
 
 ```bash
-# 案例 1：ESP32-C3 物联网节点（审计 + 优化预演）
-python -m jlc_bom_pilot audit examples/case1_esp32_iot_node --qty 5
-python -m jlc_bom_pilot optimize examples/case1_esp32_iot_node --qty 5
+# 检查本地嘉立创 EDA CLI 桥接连通性与已配置模型厂商
+jlc-bom-pilot doctor
 
-# 案例 2：Type-C PD 20V 供电板（重点观察 C1 高压 20V 轨 1.5x 耐压降额门禁拦截）
-python -m jlc_bom_pilot optimize examples/case2_typec_pd_power --qty 5
+# 1) 审计 BOM 成本与供应链风险（非侵入式）
+jlc-bom-pilot audit examples/case2_typec_pd_power --qty 5
 
-# 案例 3：工业传感器采集板（缺货平替 + C99 伪编号拦截 + 冗余合并）
-python -m jlc_bom_pilot optimize examples/case3_sensor_hub_shortage --qty 5
+# 2) 执行优化 + 生成交互式 HTML 可视化仪表盘 + 导出嘉立创 SMT 标准 BOM CSV
+jlc-bom-pilot optimize examples/case2_typec_pd_power --qty 5 \
+  --output-html report_case2.html --export-bom bom_case2_jlc.csv
 
-# 启用嘉立创 EDA 实时系统库搜索 + 接入真实大模型（示例：DeepSeek / OpenAI / Gemini / Claude）
-python -m jlc_bom_pilot optimize examples/case1_esp32_iot_node --provider deepseek --live --output-report report_case1.md
+# 3) 开启实时立创库搜索 + 安全回写 .eprj3 + 双重校验（失败自动回滚）
+jlc-bom-pilot optimize examples/case1_esp32_iot_node --live --apply
 
-# 实时验证工程格式（含官方 lceda-pro format validate）
-python -m jlc_bom_pilot verify examples/case1_esp32_iot_node
+# 4) 查看备份快照或一键字节级回滚
+jlc-bom-pilot rollback examples/case1_esp32_iot_node --list
+jlc-bom-pilot rollback examples/case1_esp32_iot_node
+
+# 5) 直接连接当前已打开的嘉立创 EDA 专业版 GUI 工程执行实时优化 + DRC / PCB 同步
+jlc-bom-pilot sessions
+jlc-bom-pilot live-optimize --apply --sync-pcb --output-html live_report.html
+
+# 6) 独立运行官方 V3 格式校验（含 lceda-pro format validate）
+jlc-bom-pilot verify examples/case4_motor_24v_driver
+
+# 7) 运行基线消融对比实验（刷新 ABLATION_REPORT.md）
+PYTHONPATH=src:. python -m eval.ablation_benchmark
 ```
 
 ---
 
-## 五、 全球多模型厂商同任务兼容性评测
+## 四、 全球多模型厂商同任务兼容性评测
 
-本项目内置零依赖多厂商适配器，支持 **10 家全球模型厂商**（OpenAI / Anthropic / Google Gemini / DeepSeek / 通义千问 Qwen / 智谱 GLM / 月之暗面 Kimi / MiniMax / 字节豆包 Doubao / xAI Grok，以及 OpenRouter）：
+内置零依赖适配器，支持 **10 家全球模型厂商**（OpenAI / Anthropic / Google Gemini / DeepSeek / 通义千问 Qwen / 智谱 GLM / 月之暗面 Kimi / MiniMax / 字节豆包 Doubao / xAI Grok，以及 OpenRouter）：
 
 ```bash
-# 1. 复制配置模板并填入你已有的 API Key
 cp .env.example .env
-
-# 2. 在同一代码版本、同一组 3 个 .eprj3 工程上批量实测并生成 COMPATIBILITY_REPORT.md
+# 在 .env 中填入你已有的 API Key，一键跑通 4 个标准工程并生成 COMPATIBILITY_REPORT.md
 python -m eval.run_matrix --config eval/models.example.json --only-configured
 ```
 
-评测结果及每家厂商的完整 JSON Trace 将自动归档在 `eval/runs/<timestamp>/` 与根目录 [COMPATIBILITY_REPORT.md](COMPATIBILITY_REPORT.md)。
-
 ---
 
-## 六、 接入主流 AI Agent 宿主（MCP & Agent Skill）
+## 五、 接入主流 AI Agent 宿主（MCP Server & Agent Skill）
 
-### 方式 A：作为标准 MCP Server 接入（Antigravity / Claude Code / Cursor / Codex / Trae / Windsurf）
+### MCP Server（7 个标准化工具，JSON-RPC 2.0 over stdio）
 
 ```json
 {
@@ -139,20 +127,23 @@ python -m eval.run_matrix --config eval/models.example.json --only-configured
 }
 ```
 
-暴露工具：`jlc_bom_inspect`、`jlc_bom_audit`、`jlc_bom_optimize`、`jlc_bom_verify`、`jlc_catalog_search`。
+暴露工具：`jlc_bom_inspect`、`jlc_bom_audit`、`jlc_bom_optimize`、`jlc_bom_verify`、`jlc_catalog_search`、`jlc_bom_export_csv`、`jlc_bom_rollback`。
 
-### 方式 B：直接加载 Agent Skill
-将 [`skills/jlc-bom-pilot/SKILL.md`](skills/jlc-bom-pilot/SKILL.md) 放入对应宿主的 Skills 目录即可按规范自动驱动全链路工作流。
+### Agent Skill
+直接加载 [`skills/jlc-bom-pilot/SKILL.md`](skills/jlc-bom-pilot/SKILL.md) 即可在 Google Antigravity、Claude Code、Cursor、Codex、OpenClaw、Trae、Windsurf 中按规范自动执行。
 
 ---
 
-## 七、 目标验收表与文档索引
+## 六、 文档与报告索引
 
-- 目标验收表（含逐项状态）：[`docs/acceptance-matrix.md`](docs/acceptance-matrix.md)
+- 基线消融实验报告：[`ABLATION_REPORT.md`](ABLATION_REPORT.md)
+- 全球多模型兼容性实测报告：[`COMPATIBILITY_REPORT.md`](COMPATIBILITY_REPORT.md)
+- 交互式可视化报告示例：[`docs/sample_report_case2.html`](docs/sample_report_case2.html)
+- 量化目标验收表：[`docs/acceptance-matrix.md`](docs/acceptance-matrix.md)
 - 系统架构与工程设计规范：[`docs/design-spec.md`](docs/design-spec.md)
-- 开发日志：[`docs/devlog.md`](docs/devlog.md)
-- 多模型兼容性实测报告：[`COMPATIBILITY_REPORT.md`](COMPATIBILITY_REPORT.md)
+- 演示视频分镜与脚本：[`docs/demo-video-script.md`](docs/demo-video-script.md)
+- 连续开发日志：[`docs/devlog.md`](docs/devlog.md)
 
 ## License
 
-MIT License
+[MIT License](LICENSE)

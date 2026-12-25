@@ -69,6 +69,17 @@ def evaluate_case_assertions(case_name: str, res: OptimizationResult) -> tuple[b
             if p is None or not p.target_part or p.target_part.lcsc_part != "C25744":
                 errs.append(f"{des} was not consolidated into Basic C25744")
 
+    elif "case4" in case_name:
+        d1 = by_des.get("D1")
+        if d1 is None or not d1.target_part or d1.target_part.lcsc_part != "C8678":
+            errs.append("D1 (3A 40V SS34) must upgrade to Basic SS34 C8678, NOT 1A SS14 C2480")
+        c3 = by_des.get("C3")
+        if c3 is None or c3.action != "keep":
+            errs.append("C3 (0603 10uF 50V on 24V rail) MUST be kept (no 50V Basic in 0603)")
+        c1 = by_des.get("C1")
+        if c1 is None or not c1.target_part or c1.target_part.lcsc_part != "C440198":
+            errs.append("C1 (0805 10uF 50V on 24V rail) should upgrade to Basic C440198")
+
     return len(errs) == 0, errs
 
 
