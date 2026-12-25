@@ -215,7 +215,10 @@ class PartCatalog:
                 v2 = parse_voltage_v(part.output_voltage or part.value or part.description)
                 if v1 is None or v2 is None or not math.isclose(v1, v2, rel_tol=1e-2):
                     continue
-            elif cat in {"diode", "mosfet"}:
+            elif cat == "diode":
+                # Keep all same-package diodes in candidate pool so R09_SEMICONDUCTOR_SOA evaluates Vr/If explicitly
+                pass
+            elif cat == "mosfet":
                 base = (comp.manufacturer_part or comp.name or comp.value).upper()[:4]
                 cand_base = (part.manufacturer_part or part.display_title).upper()
                 if base and base not in cand_base:

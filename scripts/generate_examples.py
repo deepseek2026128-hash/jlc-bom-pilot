@@ -480,7 +480,78 @@ def main() -> None:
             },
         ],
     )
-    print("Generated 3 .eprj3 benchmark projects under", EXAMPLES_DIR)
+    # Case 4: 24V Industrial DC Motor Driver — tests 24V rail (36V derating) + Diode 3A SOA + MOSFET SOA!
+    build_eprj3_case(
+        folder_name="case4_motor_24v_driver",
+        project_title="24V Industrial Brushed DC Motor Driver",
+        description="案例4：24V 工业直流电机驱动板，重点验证 24V 高压轨 1.5x (36V) 耐压门禁与肖特基二极管 3A 电流 SOA 保护",
+        components=[
+            {
+                "designator": "U1", "value": "DRV8871", "mpn": "DRV8871DDAR",
+                "manufacturer": "TI(德州仪器)", "lcsc": "C265412", "package": "HSOP-8",
+                "footprint": "HSOP-8", "jlc_class": "Extended Part",
+                "description": "3.6A Brushed DC Motor Driver 45V",
+                "nets": ["VIN_24V", "GND"],
+            },
+            {
+                # 3A 40V Schottky SS34 on VIN_24V: MUST upgrade to Basic SS34 C8678 (40V 3A) and REJECT 1A Basic SS14 C2480!
+                "designator": "D1", "value": "SS34", "mpn": "SS34",
+                "manufacturer": "YFW(佑风微)", "lcsc": "C2827351", "package": "SMA(DO-214AC)",
+                "footprint": "SMA(DO-214AC)", "jlc_class": "Extended Part",
+                "description": "肖特基二极管;反向耐压(Vr):40V;平均整流电流(Io):3A;",
+                "Voltage Rating": "40V", "Output Current": "3A",
+                "nets": ["VIN_24V", "VMOT_PROT"],
+            },
+            {
+                # N-MOS AO3400A on 5V control rail -> safe Basic C20917 (30V 5.7A)!
+                "designator": "Q1", "value": "AO3400A", "mpn": "AO3400A",
+                "manufacturer": "UMW(友台半导体)", "lcsc": "C2845612", "package": "SOT-23",
+                "footprint": "SOT-23", "jlc_class": "Extended Part",
+                "description": "N沟道MOSFET;漏源电压(Vdss):30V;连续漏极电流(Id):5.7A;",
+                "Voltage Rating": "30V", "Output Current": "5.7A",
+                "nets": ["VCC_5V", "PWM_IN"],
+            },
+            {
+                # 24V rail requires >= 36V: 0805 10uF 50V -> Basic C440198 (50V) PASSES, 25V C15850 BLOCKED!
+                "designator": "C1", "value": "10uF", "mpn": "CC0805X5R50V106KN",
+                "manufacturer": "TORCH(火炬)", "lcsc": "C54916824", "package": "0805",
+                "footprint": "C0805", "jlc_class": "Extended Part",
+                "Tolerance": "±10%", "Voltage Rating": "50V", "Temperature Coefficient": "X5R",
+                "nets": ["VIN_24V", "GND"],
+            },
+            {
+                # 24V rail 0603 100nF 50V X7R -> Basic C14663 (50V X7R) PASSES!
+                "designator": "C2", "value": "100nF", "mpn": "GRM188R71H104KA93D",
+                "manufacturer": "muRata(村田)", "lcsc": "C529012", "package": "0603",
+                "footprint": "C0603", "jlc_class": "Extended Part",
+                "Tolerance": "±10%", "Voltage Rating": "50V", "Temperature Coefficient": "X7R",
+                "nets": ["VIN_24V", "GND"],
+            },
+            {
+                # 24V rail TRAP: 0603 10uF 50V -> NO 50V Basic in 0603 -> MUST KEEP!
+                "designator": "C3", "value": "10uF", "mpn": "GRM188R61H106MA73D",
+                "manufacturer": "muRata(村田)", "lcsc": "C96123", "package": "0603",
+                "footprint": "C0603", "jlc_class": "Extended Part",
+                "Tolerance": "±20%", "Voltage Rating": "50V", "Temperature Coefficient": "X5R",
+                "nets": ["VIN_24V", "GND"],
+            },
+            {
+                "designator": "R1", "value": "10kΩ", "mpn": "RC0603FR-0710KL",
+                "manufacturer": "YAGEO(国巨)", "lcsc": "C391042", "package": "0603",
+                "footprint": "R0603", "jlc_class": "Extended Part",
+                "Tolerance": "±1%", "Power(Watts)": "100mW", "Voltage-Supply(Max)": "75V",
+                "nets": ["VIN_24V", "VM_SENSE"],
+            },
+            {
+                "designator": "R2", "value": "1kΩ", "mpn": "RC0402FR-071KL",
+                "manufacturer": "YAGEO(国巨)", "lcsc": "C106235", "package": "0402",
+                "footprint": "R0402", "jlc_class": "Extended Part",
+                "Tolerance": "±1%", "Power(Watts)": "62.5mW", "Voltage-Supply(Max)": "50V",
+                "nets": ["VCC_5V", "PWM_GATE"],
+            },
+        ],
+    )
+    print("Generated 4 .eprj3 benchmark projects under", EXAMPLES_DIR)
 
 
 if __name__ == "__main__":

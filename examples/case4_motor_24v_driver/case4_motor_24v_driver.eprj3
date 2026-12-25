@@ -1,0 +1,19 @@
+{
+  "format": "eprj3",
+  "version": "4.1.140",
+  "title": "24V Industrial Brushed DC Motor Driver",
+  "description": "案例4：24V 工业直流电机驱动板，重点验证 24V 高压轨 1.5x (36V) 耐压门禁与肖特基二极管 3A 电流 SOA 保护",
+  "schematics": [
+    {
+      "uuid": "af33f7429b7b6760",
+      "name": "MainSchematic",
+      "pages": [
+        {
+          "uuid": "05deffce48eb656a",
+          "name": "Sheet1",
+          "path": "sch/MainSchematic/Sheet1.esch2"
+        }
+      ]
+    }
+  ]
+}

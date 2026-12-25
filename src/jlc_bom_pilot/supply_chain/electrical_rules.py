@@ -247,12 +247,25 @@ def check_electrical_compatibility(
         if t_orig is not None and t_cand is not None and t_cand > t_orig + 1e-6:
             failures.append(f"R05: Tolerance downgraded (±{t_orig}% -> ±{t_cand}%)")
 
-        # R06: Power rating must not downgrade
+        # R06: Power rating must not downgrade + worst-case thermal margin warning
         checked.append("R06_POWER_NO_DOWNGRADE")
         p_orig = parse_power_w(original.power_rating or original.description)
         p_cand = parse_power_w(candidate.power_rating or candidate.description)
         if p_orig is not None and p_cand is not None and p_cand < p_orig * 0.99:
             failures.append(f"R06: Power rating downgraded ({p_orig*1000:.1f}mW -> {p_cand*1000:.1f}mW)")
+        if (
+            r_cand is not None
+            and r_cand > 0
+            and p_cand is not None
+            and original.inferred_rail_voltage is not None
+            and original.inferred_rail_voltage >= 12.0
+        ):
+            p_worst = (original.inferred_rail_voltage ** 2) / r_cand
+            if p_worst > p_cand * 0.65 and r_cand <= 2200.0:
+                warnings.append(
+                    f"R06_THERMAL: On {original.inferred_rail_voltage:g}V rail, worst-case V^2/R={p_worst*1000:.0f}mW "
+                    f"exceeds 65% of rated {p_cand*1000:.0f}mW; verify duty cycle or series current limit"
+                )
 
     elif cat == "capacitor":
         checked.append("R03_CAPACITANCE_EXACT")
@@ -282,13 +295,24 @@ def check_electrical_compatibility(
                     f"R04: Capacitor voltage rating downgraded (original={v_orig:g}V -> candidate={v_cand:g}V)"
                 )
 
-        # R07: Dielectric class must not downgrade
+        # R07: Dielectric class must not downgrade + MLCC Class-II DC-bias warning
         checked.append("R07_DIELECTRIC_NO_DOWNGRADE")
         d_orig = extract_dielectric(original.dielectric or original.description)
         d_cand = extract_dielectric(candidate.dielectric or candidate.description)
         if d_orig and d_cand:
             if DIELECTRIC_RANK.get(d_cand, 0) < DIELECTRIC_RANK.get(d_orig, 0):
                 failures.append(f"R07: Dielectric class downgraded ({d_orig} -> {d_cand})")
+        if (
+            d_cand in {"X5R", "X6S"}
+            and v_cand is not None
+            and v_cand > 0
+            and original.inferred_rail_voltage is not None
+            and original.inferred_rail_voltage / v_cand > 0.55
+        ):
+            warnings.append(
+                f"R07_DC_BIAS: Class-II {d_cand} capacitor operating at "
+                f"{original.inferred_rail_voltage / v_cand * 100:.0f}% of {v_cand:g}V rating suffers DC-bias capacitance drop"
+            )
 
         # R05: Tolerance check
         checked.append("R05_TOLERANCE_NO_DOWNGRADE")
@@ -322,14 +346,36 @@ def check_electrical_compatibility(
                 )
 
     elif cat in {"diode", "mosfet", "led"}:
-        checked.append("R09_DISCRETE_PART_FAMILY")
-        # Require same functional family keyword match unless explicit manufacturer part prefix matches
+        checked.append("R09_SEMICONDUCTOR_SOA")
+        # Voltage SOA check (V_RRM / V_DS)
+        v_orig = parse_voltage_v(original.voltage_rating or original.description)
+        v_cand = parse_voltage_v(candidate.voltage_rating or candidate.description)
+        if v_orig is not None and v_cand is not None and v_cand < v_orig - 1e-6:
+            failures.append(f"R09: Semiconductor reverse/drain voltage downgraded ({v_orig:g}V -> {v_cand:g}V)")
+        if (
+            cat in {"diode", "mosfet"}
+            and original.inferred_rail_voltage is not None
+            and original.inferred_rail_voltage > 0
+            and v_cand is not None
+            and v_cand < original.inferred_rail_voltage * rail_derating_factor - 1e-6
+        ):
+            failures.append(
+                f"R09: Semiconductor voltage rating ({v_cand:g}V) violates {rail_derating_factor}x derating "
+                f"for {original.inferred_rail_voltage:g}V rail"
+            )
+
+        # Current SOA check (I_F / I_D) — prevents downgrading 3A SS34 to 1A SS14!
+        i_orig = parse_current_a(original.output_current or original.description)
+        i_cand = parse_current_a(candidate.output_current or candidate.description)
+        if i_orig is not None and i_cand is not None and i_cand < i_orig * 0.99:
+            failures.append(f"R09: Semiconductor current rating downgraded ({i_orig:g}A -> {i_cand:g}A)")
+
+        # Functional family guard
         orig_key = re.sub(r"[^A-Z0-9]", "", (original.manufacturer_part or original.value or original.name).upper())
         cand_key = re.sub(r"[^A-Z0-9]", "", (candidate.manufacturer_part or candidate.display_title).upper())
-        if orig_key and cand_key:
-            # Check common prefix (e.g. SS34, 1N4148, AO3400)
+        if orig_key and cand_key and cat != "led":
             prefix_len = min(4, len(orig_key), len(cand_key))
-            if orig_key[:prefix_len] != cand_key[:prefix_len] and cat != "led":
+            if orig_key[:prefix_len] != cand_key[:prefix_len]:
                 warnings.append(
                     f"R09: Discrete semiconductor part family differs ({original.manufacturer_part} -> {candidate.manufacturer_part}); verify datasheet"
                 )
