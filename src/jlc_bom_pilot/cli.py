@@ -139,6 +139,13 @@ def cmd_catalog_search(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sessions(_args: argparse.Namespace) -> int:
+    eda = EasyEdaCliClient()
+    res = eda.list_sessions()
+    _print_json(res)
+    return 0 if res.get("ok") else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="jlc-bom-pilot",
@@ -149,6 +156,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_doc = sub.add_parser("doctor", help="检查嘉立创EDA专业版 CLI 连通性与已配置的全球模型厂商")
     p_doc.set_defaults(func=cmd_doctor)
+
+    p_ses = sub.add_parser("sessions", help="列出当前正在运行的嘉立创EDA专业版编辑器会话")
+    p_ses.set_defaults(func=cmd_sessions)
 
     p_ins = sub.add_parser("inspect", help="解析 .eprj3 工程器件、网络与推断轨压")
     p_ins.add_argument("project_dir")

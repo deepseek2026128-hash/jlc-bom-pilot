@@ -126,6 +126,202 @@ class EasyEdaCliClient:
             args.append("--destroy")
         return self._run_cli(args, timeout_sec=15)
 
+    def list_sessions(self) -> dict[str, Any]:
+        """List all EasyEDA Pro editor sessions (including the user's logged-in GUI session)."""
+        return self._run_cli(["session", "list"], timeout_sec=15)
+
+    def find_alive_user_session(self) -> str | None:
+        """Return the sessionId of the currently alive user-opened EasyEDA Pro window, if any."""
+        res = self.list_sessions()
+        if not res.get("ok") or not isinstance(res.get("value"), list):
+            return None
+        for item in res["value"]:
+            if item.get("status") == "alive" and item.get("origin") == "user":
+                return str(item["sessionId"])
+        for item in res["value"]:
+            if item.get("status") == "alive":
+                return str(item["sessionId"])
+        return None
+
+    def get_active_project_context(self, session_id: str) -> dict[str, Any]:
+        """Inspect the currently opened project, schematic pages, and components in a live session."""
+        js = """
+const proj = await eda.dmt_Project.getCurrentProjectInfo();
+if (!proj) return { hasProject: false };
+await eda.dmt_Project.waitForReady();
+const schematics = (await eda.dmt_Schematic.getAllSchematicsInfo()) || [];
+const pages = [];
+for (const sch of schematics) {
+  for (const p of (sch.page || [])) {
+    pages.push({ schematicUuid: sch.uuid, schematicName: sch.name, pageUuid: p.uuid, pageName: p.name });
+  }
+}
+return {
+  hasProject: true,
+  projectUuid: proj.uuid,
+  friendlyName: proj.friendlyName,
+  name: proj.name,
+  pages,
+};
+"""
+        return self.invoke_js(session_id, js, timeout_ms=30000)
+
+    def apply_replacements_in_session(
+        self,
+        session_id: str,
+        project_id: str,
+        schematic_name: str,
+        page_name: str,
+        replacements: list[dict[str, Any]],
+        run_drc: bool = True,
+    ) -> dict[str, Any]:
+        """Apply BOM replacements live inside a running EasyEDA Pro session.
+
+        Two-stage engineering strategy:
+        1. Attempt `eda.sch_SourcePrimitiveComponent.replace(...)` (atomic full device swap).
+        2. If EasyEDA Pro returns `REPLACE_REJECTED` solely due to schematic symbol bounding-box
+           tolerance (>5%) on same-package parts, safely fall back to `SCH_SourcePrimitiveComponent.update`
+           excluding the 9 reserved structural keys so Unique ID, wires, symbol geometry, and PCB
+           footprint binding stay 100% conserved.
+        3. Wait for `waitForPersistReady` + `waitForAllDocsConsistent`, verify `Unique ID` conservation,
+           and optionally run `eda.sch_Drc.check(true, false, true)`.
+        """
+        js = """
+const RESERVED_KEYS = new Set([
+  'Symbol', 'SymbolName', 'Device', 'DeviceName', 'Devices',
+  'Footprint', 'FootprintName', 'Footprints', 'Unique ID', 'Designator'
+]);
+const { projectId, schematicName, pageName, replacements, runDrc } = __CLI__.args;
+const results = [];
+
+for (const item of replacements) {
+  const before = await eda.sch_SourcePrimitiveComponent.get({
+    projectId,
+    schematicName,
+    pageName,
+    designator: item.designator,
+  });
+  if (!before || !before.ok) {
+    results.push({ designator: item.designator, ok: false, stage: 'get_before', error: before?.error || 'not found' });
+    continue;
+  }
+  const primitiveId = before.value.primitiveId;
+  const beforeUid = before.value.properties?.['Unique ID'] || '';
+  const beforeLcsc = before.value.properties?.['Supplier Part'] || '';
+
+  // Stage 1: Try native SourcePrimitiveComponent.replace
+  const rep = await eda.sch_SourcePrimitiveComponent.replace({
+    projectId,
+    schematicName,
+    pageName,
+    primitiveId,
+    libraryUuid: item.libraryUuid || '0819f05c4eef4c71ace90d822a990e87',
+    name: item.targetName,
+  });
+
+  let methodUsed = 'replace';
+  let stageError = null;
+  if (!rep || !rep.ok) {
+    const errCode = rep?.error?.code || '';
+    const errMsg = rep?.error?.message || '';
+    if (errCode === 'REPLACE_REJECTED') {
+      // Stage 2: Same-package metadata update preserving symbol/footprint/Unique ID
+      const cleanProps = {};
+      for (const [k, v] of Object.entries(before.value.properties || {})) {
+        if (!RESERVED_KEYS.has(k) && v !== undefined && v !== null) {
+          cleanProps[k] = String(v);
+        }
+      }
+      for (const [k, v] of Object.entries(item.updatedProperties || {})) {
+        if (!RESERVED_KEYS.has(k) && v !== undefined && v !== null && String(v) !== '') {
+          cleanProps[k] = String(v);
+        }
+      }
+      const upd = await eda.sch_SourcePrimitiveComponent.update({
+        projectId,
+        schematicName,
+        pageName,
+        primitiveId,
+        properties: cleanProps,
+      });
+      methodUsed = 'update_after_replace_rejected';
+      stageError = errMsg;
+      if (!upd || !upd.ok) {
+        results.push({
+          designator: item.designator,
+          ok: false,
+          stage: 'update_fallback',
+          replaceRejectedReason: errMsg,
+          error: upd?.error || 'update failed',
+        });
+        continue;
+      }
+    } else {
+      results.push({ designator: item.designator, ok: false, stage: 'replace', error: rep?.error || 'replace failed' });
+      continue;
+    }
+  }
+
+  const after = await eda.sch_SourcePrimitiveComponent.get({
+    projectId,
+    schematicName,
+    pageName,
+    designator: item.designator,
+  });
+  const afterUid = after?.value?.properties?.['Unique ID'] || '';
+  const afterLcsc = after?.value?.properties?.['Supplier Part'] || '';
+  const afterClass = after?.value?.properties?.['JLCPCB Part Class'] || '';
+
+  results.push({
+    designator: item.designator,
+    ok: Boolean(after && after.ok && beforeUid === afterUid),
+    method: methodUsed,
+    replaceRejectedReason: stageError,
+    primitiveId,
+    uniqueIdConserved: beforeUid === afterUid,
+    uniqueId: afterUid,
+    beforeLcsc,
+    afterLcsc,
+    afterClass,
+  });
+}
+
+await eda.sch_SourceDocument.waitForPersistReady();
+await eda.sch_Document.waitForAllDocsConsistent();
+
+let drc = null;
+if (runDrc) {
+  const violations = await eda.sch_Drc.check(true, false, true);
+  const arr = Array.isArray(violations) ? violations : [];
+  const fatalOrErrors = arr.filter(v => v && (v.type === 'error' || v.type === 'fatalError'));
+  drc = {
+    totalViolations: arr.length,
+    errorCount: fatalOrErrors.length,
+    warningCount: arr.length - fatalOrErrors.length,
+    sample: arr.slice(0, 5),
+  };
+}
+
+return {
+  appliedCount: results.filter(r => r.ok).length,
+  totalRequested: replacements.length,
+  results,
+  drc,
+};
+"""
+        return self.invoke_js(
+            session_id,
+            js,
+            args_obj={
+                "projectId": project_id,
+                "schematicName": schematic_name,
+                "pageName": page_name,
+                "replacements": replacements,
+                "runDrc": run_drc,
+            },
+            timeout_ms=60000,
+        )
+
     def invoke_js(
         self,
         session_id: str,

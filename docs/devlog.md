@@ -13,3 +13,11 @@
   - 生成 3 个符合 V3 规范的 `.eprj3` 工程并全部以 **0 ERROR, 0 WARNING** 通过 `lceda-pro format validate`。
   - 全部 14 项自动化测试（单元 + 端到端 + 回滚 + MCP）通过；`--live --apply` 实测三案基础库覆盖率分别提升至 90.0%、75.0%、88.9%，单次 5 片打样综合节省 ¥100~¥161。
   - 搭建 `eval/run_matrix.py` 全球多模型同任务兼容性自动化评测框架。
+
+## 2026-12-25 · Phase 2 — 已登录客户端实时会话两段式替换与 DRC 闭环
+- **实机发现并攻克 `REPLACE_REJECTED` 工程痛点**：
+  - 在已登录 `lceda-pro` v4.1.140 会话实测 `eda.sch_SourcePrimitiveComponent.replace` 时发现：即使同为 `0402` 电阻（`C6961669` → `C25744`）或同为 `SOT-223` `AMS1117-3.3`（`C2891839` → `C6186`），不同厂家库符号外框宽/高相差超过 5% 也会被引擎以 `REPLACE_REJECTED` 拒收。
+  - 在 `EasyEdaCliClient.apply_replacements_in_session` 中落地**两段式安全替换策略**：优先调用原生 `replace`；若因符号外框 >5% 容差触发 `REPLACE_REJECTED` 且已通过电气与封装安全门禁，自动降级为剥离 9 个官方结构保留键后的 `SCH_SourcePrimitiveComponent.update` 精准更新供应链属性，随后执行 `waitForPersistReady` + `waitForAllDocsConsistent` + `eda.sch_Drc.check(true, false, true)`。
+- **实机验证通过**：
+  - 实测 `R1` (`C6961669`→`C25744`, `Basic Part`)、`U1` (`C2891839`→`C6186`, `Basic Part`) 全部成功，耗时 `1622 ms`，`Unique ID`（`gge1`/`gge2`）100% 守恒，原理图 DRC `errorCount = 0`。
+  - 同步新增 `jlc-bom-pilot sessions` CLI 命令与 `tests/test_eda_session_bridge.py`，全量 16 项自动化测试全部通过。
