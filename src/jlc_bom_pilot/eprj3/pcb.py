@@ -277,7 +277,8 @@ def parse_pcb_project(project_dir: str | Path) -> ParsedPcbProject:
             wire_attrs = rec.payload.get("attrs") if isinstance(rec.payload.get("attrs"), dict) else {}
             device_uuid = comp_attrs.get("Device", "")
             dev_meta = devices.get(device_uuid, {})
-            dev_attrs = dev_meta.get("attributes", {}) if isinstance(dev_meta, dict) else {}
+            raw_dev_attrs = dev_meta.get("attributes", {}) if isinstance(dev_meta, dict) else {}
+            dev_attrs = raw_dev_attrs if isinstance(raw_dev_attrs, dict) else {}
 
             merged: dict[str, str] = {}
             for k, v in dev_attrs.items():
@@ -592,7 +593,7 @@ def export_jlc_smt_cpl_csv(
 
     top_count = sum(1 for p in selected if p.layer == "Top")
     bottom_count = sum(1 for p in selected if p.layer == "Bottom")
-    return {
+    result: dict[str, Any] = {
         "output_path": str(out.resolve()),
         "placement_count": len(selected),
         "top_count": top_count,
@@ -600,3 +601,6 @@ def export_jlc_smt_cpl_csv(
         "pcb_count": len(pcb.pcb_docs),
         "boards": [d["board_title"] for d in pcb.pcb_docs],
     }
+    if bf and not selected:
+        result["warning"] = f"board_filter='{board_filter}' matched 0 placements (available boards: {result['boards']})"
+    return result

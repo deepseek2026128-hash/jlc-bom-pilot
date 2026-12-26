@@ -411,6 +411,139 @@ class TestAuditRegressions(unittest.TestCase):
         md = render_markdown_report(dry)
         self.assertIn("A \\| B C", md)
 
+    def test_pass5_comprehensive_audit_regressions(self) -> None:
+        """Pass-5 comprehensive codebase audit regression locks."""
+        from jlc_bom_pilot.eprj3.archive import pack_epro2
+        from jlc_bom_pilot.eprj3.parser import parse_eprj3_project
+        from jlc_bom_pilot.llm.providers import MultiProviderLlmClient
+        from jlc_bom_pilot.supply_chain.catalog import _infer_category_from_attrs
+        from jlc_bom_pilot.supply_chain.electrical_rules import (
+            parse_current_a,
+            parse_power_w,
+            parse_voltage_v,
+        )
+        from jlc_bom_pilot.supply_chain.live_pricing import LivePriceStockClient, select_unit_price_cny
+
+        # 1. Greek mu (U+03BC) in parse_current_a must yield 100uA, NEVER 100A!
+        self.assertAlmostEqual(parse_current_a("100μA") or 0.0, 1e-4, places=9)
+        self.assertAlmostEqual(parse_current_a("100µA") or 0.0, 1e-4, places=9)
+
+        # 2. Zero-denominator power fraction & malformed resistance labels must not crash; overflow never inf
+        self.assertIsNone(parse_power_w("1/0W"))
+        self.assertIsNone(parse_power_w("0/0W"))
+        self.assertIsNone(parse_resistance_ohms("阻值:..."))
+        self.assertIsNone(parse_resistance_ohms("阻值:1.2.3kΩ"))
+        self.assertIsNone(parse_resistance_ohms("9" * 400 + "Ω"))
+        self.assertIsNone(parse_voltage_v("9" * 400 + "V"))
+        self.assertIsNone(infer_voltage_from_net_name("VBUS_" + "9" * 400 + "V"))
+
+        # 3. Corrupt price_tiers never crash or return NaN/inf/negative
+        bad_tiers = [
+            "not_a_dict",
+            {"min_qty": None, "unit_price_cny": 0.05},
+            {"min_qty": "bad", "unit_price_cny": 0.05},
+            {"min_qty": 1, "unit_price_cny": float("nan")},
+            {"min_qty": 1, "unit_price_cny": -5.0},
+        ]
+        cp = CatalogPart(lcsc_part="C1234", title="T", display_title="T", unit_price_cny=0.05, price_tiers=bad_tiers)
+        self.assertAlmostEqual(cp.unit_price_for_qty(10), 0.05, places=6)
+        self.assertAlmostEqual(select_unit_price_cny(bad_tiers, 10, 0.05), 0.05, places=6)
+
+        # 4. Corrupt pricing cache entries treated cleanly as cache miss
+        with tempfile.TemporaryDirectory() as td:
+            cpath = Path(td) / "corrupt.json"
+            cpath.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "entries": {
+                            "C14663": {"lcsc_part": "C14663", "stock": 100, "unit_price_cny": 0.01, "fetched_at_epoch": "bad"},
+                            "C25744": {"lcsc_part": "C25744", "stock": "bad", "unit_price_cny": 0.01, "fetched_at_epoch": 9e12},
+                            "C6186": {"lcsc_part": "C6186", "stock": 100, "unit_price_cny": -1.0, "fetched_at_epoch": 9e12},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            lpc = LivePriceStockClient(cache_path=cpath, http_get_json=lambda u, t: (_ for _ in ()).throw(OSError("offline")))
+            for code in ("C14663", "C25744", "C6186"):
+                self.assertIsNone(lpc.fetch_one(code))
+
+        # 5. Zener diode ("稳压二极管") and voltage ref ("电压基准") must NOT be misclassified as LDO in catalog
+        self.assertEqual(_infer_category_from_attrs({"Designator": "D1"}, "稳压二极管 5.1V SOD-123"), "diode")
+        self.assertEqual(_infer_category_from_attrs({"Designator": "U2"}, "精密电压基准稳压 TL431 SOT-23"), "other")
+
+        # 6. MCP non-dict request / non-dict params / missing required args return clean JSON-RPC errors
+        r_bad_req = handle_jsonrpc_request("not_a_dict")  # type: ignore[arg-type]
+        self.assertEqual(r_bad_req["error"]["code"], -32600)
+        r_bad_params = handle_jsonrpc_request({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": "bad"})
+        self.assertEqual(r_bad_params["error"]["code"], -32602)
+        r_missing = handle_jsonrpc_request({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "jlc_bom_inspect", "arguments": {}}})
+        self.assertTrue(r_missing["result"]["isError"])
+        self.assertIn("project_dir", r_missing["result"]["content"][0]["text"])
+
+        # 7. Google Gemini passes key in x-goog-api-key header (never in URL) and survives usage=null
+        captured: dict[str, object] = {}
+
+        def _fake_post(url: str, headers: dict, body: dict, max_retries: int = 2) -> dict:
+            captured["url"] = url
+            captured["headers"] = headers
+            return {
+                "candidates": [{"content": {"parts": [{"text": '{"decisions": []}'}]}}],
+                "usageMetadata": None,
+            }
+
+        gcli = MultiProviderLlmClient(provider="google", api_key="SECRET_GEMINI_KEY")
+        gcli._post_json = _fake_post  # type: ignore[method-assign]
+        gres = gcli.complete_json("sys", "usr")
+        self.assertNotIn("SECRET_GEMINI_KEY", str(captured["url"]))
+        self.assertEqual(captured["headers"]["x-goog-api-key"], "SECRET_GEMINI_KEY")  # type: ignore[index]
+        self.assertEqual(gres.prompt_tokens, 0)
+
+        # OpenAI response with usage=null also succeeds cleanly
+        ocli = MultiProviderLlmClient(provider="openai", api_key="SECRET_OAI")
+        ocli._post_json = lambda u, h, b, max_retries=2: {  # type: ignore[method-assign]
+            "choices": [{"message": {"content": '{"decisions": []}'}}],
+            "usage": None,
+        }
+        ores = ocli.complete_json("sys", "usr")
+        self.assertEqual(ores.prompt_tokens, 0)
+
+        # 8. CLI creates missing parent dirs for --output-html / --output-report AND loads .jlc-bom-pilot.json next to .epro2
+        with tempfile.TemporaryDirectory() as td:
+            epro2_path = Path(td) / "board.epro2"
+            pack_epro2(Path(CASE1), epro2_path)
+            # init-policy directly on .epro2 creates sibling .jlc-bom-pilot.json
+            rc_pol = cli_main(["init-policy", str(epro2_path)])
+            self.assertEqual(rc_pol, 0)
+            self.assertTrue((Path(td) / ".jlc-bom-pilot.json").exists())
+            nested_html = Path(td) / "nested" / "sub" / "report.html"
+            nested_md = Path(td) / "nested" / "sub" / "report.md"
+            rc_opt = cli_main(
+                [
+                    "optimize",
+                    str(epro2_path),
+                    "--no-eda-verify",
+                    "--output-html",
+                    str(nested_html),
+                    "--output-report",
+                    str(nested_md),
+                ]
+            )
+            self.assertEqual(rc_opt, 0)
+            self.assertTrue(nested_html.exists())
+            self.assertTrue(nested_md.exists())
+
+        # 9. Parser survives non-dict COMPONENT.attrs cleanly
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "weird.esch2").write_text(
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"SCH_PAGE","uuid":"u1","client":"c1"}|\n'
+                '{"type":"COMPONENT","id":"e1","ticket":2}||{"x":0,"y":0,"rotation":0,"attrs":["not_dict"]}|\n'
+                '{"type":"ATTR","id":"a1","ticket":3}||{"parentId":"e1","key":"Designator","value":"R1"}|\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(len(parse_eprj3_project(td).components), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

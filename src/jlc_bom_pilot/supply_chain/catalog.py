@@ -149,6 +149,21 @@ _SPECIAL_NON_PASSIVE_HINTS = (
 )
 
 
+_VOLTAGE_REF_OR_ZENER_HINTS = (
+    "电压基准",
+    "基准电压",
+    "voltage reference",
+    "vref",
+    "ref30",
+    "tl431",
+    "lm4040",
+    "adr50",
+    "zener",
+    "稳压管",
+    "稳压二极管",
+)
+
+
 def _infer_category_from_attrs(attrs: dict[str, Any], desc: str, tags: list[str] | None = None) -> str:
     des = str(attrs.get("Designator", "")).upper()
     dl = f"{desc or ''} {' '.join(tags or [])}".lower()
@@ -156,6 +171,8 @@ def _infer_category_from_attrs(attrs: dict[str, Any], desc: str, tags: list[str]
 
     if any(k in dl for k in _SPECIAL_NON_PASSIVE_HINTS):
         return "other"
+    if any(k in dl for k in _VOLTAGE_REF_OR_ZENER_HINTS) or any(k in mpn for k in ("tl431", "lm4040", "ref30")):
+        return "diode" if (des.startswith("D") or "zener" in dl or "稳压管" in dl or "稳压二极管" in dl) else "other"
     if attrs.get("Output Voltage") or "1117" in mpn or "稳压" in dl or "6206" in mpn or "ldo" in dl or "low drop out" in dl:
         return "ldo"
     if des.startswith("LED") or "发光二极管" in dl or ("led" in dl and "diode" not in dl and "led driver" not in dl):
@@ -204,7 +221,9 @@ def _quote_to_catalog_part(quote: LivePriceQuote) -> CatalogPart:
     cat = "other"
     if any(k in cat_hay for k in _SPECIAL_NON_PASSIVE_HINTS):
         cat = "other"
-    elif "ldo" in cat_hay or "low drop out" in cat_hay or "linear" in cat_hay and "regulator" in cat_hay:
+    elif any(k in cat_hay for k in _VOLTAGE_REF_OR_ZENER_HINTS) or any(k in mfr.lower() for k in ("tl431", "lm4040", "ref30")):
+        cat = "diode" if ("zener" in cat_hay or "稳压管" in cat_hay or "稳压二极管" in cat_hay) else "other"
+    elif "ldo" in cat_hay or "low drop out" in cat_hay or ("linear" in cat_hay and "regulator" in cat_hay):
         cat = "ldo"
     elif "light emitting diode" in cat_hay or "leds" in cat_hay or "发光二极管" in cat_hay:
         cat = "led"

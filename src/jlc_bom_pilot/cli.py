@@ -139,7 +139,10 @@ def cmd_optimize(args: argparse.Namespace) -> int:
     with open_project_workspace(args.project_dir, repack_output=args.output_epro2) as (work_dir, is_epro2, out_epro2):
         before_parsed = parse_eprj3_project(work_dir)
         try:
-            policy = _build_policy_from_args(args, str(work_dir))
+            policy_dir = str(work_dir)
+            if is_epro2 and not (work_dir / ".jlc-bom-pilot.json").exists():
+                policy_dir = str(Path(args.project_dir).resolve().parent)
+            policy = _build_policy_from_args(args, policy_dir)
         except ValueError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 2
@@ -179,9 +182,16 @@ def cmd_optimize(args: argparse.Namespace) -> int:
 
     md = render_markdown_report(res)
     if args.output_report:
-        Path(args.output_report).write_text(md, encoding="utf-8")
+        rep_out = Path(args.output_report)
+        rep_out.parent.mkdir(parents=True, exist_ok=True)
+        rep_out.write_text(md, encoding="utf-8")
     if args.output_html:
-        Path(args.output_html).write_text(render_html_dashboard(res, volume_curve), encoding="utf-8")
+        html_out = Path(args.output_html)
+        html_out.parent.mkdir(parents=True, exist_ok=True)
+        html_out.write_text(
+            render_html_dashboard(res, volume_curve, components=post_components),
+            encoding="utf-8",
+        )
     if args.json:
         payload = res.to_dict()
         payload["volume_cost_curve"] = volume_curve
@@ -231,9 +241,13 @@ def cmd_live_optimize(args: argparse.Namespace) -> int:
     )
     md = render_markdown_report(res)
     if args.output_report:
-        Path(args.output_report).write_text(md, encoding="utf-8")
+        rep_out = Path(args.output_report)
+        rep_out.parent.mkdir(parents=True, exist_ok=True)
+        rep_out.write_text(md, encoding="utf-8")
     if args.output_html:
-        Path(args.output_html).write_text(render_html_dashboard(res), encoding="utf-8")
+        html_out = Path(args.output_html)
+        html_out.parent.mkdir(parents=True, exist_ok=True)
+        html_out.write_text(render_html_dashboard(res), encoding="utf-8")
     if args.json:
         _print_json(res.to_dict())
     else:
@@ -341,6 +355,10 @@ def cmd_verify(args: argparse.Namespace) -> int:
 
 def cmd_init_policy(args: argparse.Namespace) -> int:
     root = resolve_project_dir(args.project_dir)
+    if root.is_file():
+        root = root.parent
+    if not root.exists():
+        raise FileNotFoundError(f"Project directory not found: {root}")
     cfg_path = root / ".jlc-bom-pilot.json"
     if cfg_path.exists() and not args.force:
         _print_json({"ok": False, "error": f"{cfg_path} already exists (pass --force to overwrite)"})
@@ -421,9 +439,10 @@ def cmd_demo(args: argparse.Namespace) -> int:
     print(f"{'工程案例':<28} {'基础库覆盖率':<18} {'SMT换料费':<18} {'节省金额':<10} {'门禁拦截':<10} {'校验'}")
     print("-" * 98)
     for r in rows:
+        cov_str = f"{r['basic_before']:>5.1f}% -> {r['basic_after']:.1f}%"
+        fee_str = f"¥{r['fee_before']:.0f} -> ¥{r['fee_after']:.0f}"
         print(
-            f"{r['case']:<28} {r['basic_before']:>5.1f}% -> {r['basic_after']:<6.1f}% "
-            f"¥{r['fee_before']:<5.0f} -> ¥{r['fee_after']:<6.0f} "
+            f"{r['case']:<28} {cov_str:<18} {fee_str:<18} "
             f"¥{r['saved_cny']:<8.2f} {r['blocked']:<10} {'PASS' if r['verified'] else 'FAIL'}"
         )
     print("-" * 98)

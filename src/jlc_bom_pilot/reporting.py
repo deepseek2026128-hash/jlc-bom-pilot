@@ -189,8 +189,19 @@ def _render_volume_svg(curve_rows: list[dict[str, Any]]) -> str:
     """
 
 
-def _build_export_bom_payload(proposals: list[ReplacementProposal]) -> list[dict[str, Any]]:
+def _build_export_bom_payload(
+    proposals: list[ReplacementProposal],
+    components: list[BomComponent] | None = None,
+) -> list[dict[str, Any]]:
     """Build grouped optimized BOM data for one-click client-side CSV download & copy."""
+    comp_by_doc_prim: dict[tuple[str, str], BomComponent] = {}
+    comp_by_prim: dict[str, BomComponent] = {}
+    if components:
+        for c in components:
+            if c.doc_uuid:
+                comp_by_doc_prim[(c.doc_uuid, c.primitive_id)] = c
+            comp_by_prim[c.primitive_id] = c
+
     grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
     for p in proposals:
         if p.target_part and p.action in {"replace", "consolidate"} and p.safety.passed:
@@ -201,10 +212,11 @@ def _build_export_bom_payload(proposals: list[ReplacementProposal]) -> list[dict
             val = p.target_part.value or p.original_value
             fp = normalize_package(p.target_part.package or p.target_part.footprint_name) or p.original_package
         else:
+            orig_c = comp_by_doc_prim.get((p.doc_uuid, p.primitive_id)) or comp_by_prim.get(p.primitive_id)
             lcsc = (p.original_lcsc or "").strip().upper()
             jlc_cls = p.original_class
-            mfr = ""
-            mpn = ""
+            mfr = orig_c.manufacturer if orig_c else ""
+            mpn = orig_c.manufacturer_part if orig_c else ""
             val = p.original_value
             fp = p.original_package
         avl = " / ".join(ap.lcsc_part for ap in p.alternate_parts[:2])
@@ -247,6 +259,7 @@ def _build_export_bom_payload(proposals: list[ReplacementProposal]) -> list[dict
 def render_html_dashboard(
     result: OptimizationResult,
     volume_curve: list[dict[str, Any]] | None = None,
+    components: list[BomComponent] | None = None,
 ) -> str:
     """Generate a self-contained interactive dark-mode engineering dashboard HTML report."""
     b = result.cost_before
@@ -420,7 +433,7 @@ def render_html_dashboard(
 
     pricing_src = (result.pricing_summary or {}).get("source", "builtin_snapshot")
     savings_label = f"¥{result.savings_cny:.2f}" if result.savings_cny >= 0 else f"-¥{abs(result.savings_cny):.2f}"
-    export_rows_json = _safe_json_for_script(_build_export_bom_payload(result.proposals))
+    export_rows_json = _safe_json_for_script(_build_export_bom_payload(result.proposals, components=components))
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">

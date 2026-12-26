@@ -75,7 +75,7 @@ pip install -e .
 # 10 秒跑完全部 4 个内置 .eprj3 工程，输出降本与安全门禁拦截总表
 jlc-bom-pilot demo --no-eda-verify
 
-# 一键运行全部 53 项自动化验收测试（含批量盈亏平衡 + AVL/健康评分 + 多板 SCH-PCB 交叉审计/CPL + 真实 .epro2/.epru + 安全模糊测试 + MCP）
+# 一键运行全部 54 项自动化验收测试（含批量盈亏平衡 + AVL/健康评分 + 多板 SCH-PCB 交叉审计/CPL + 真实 .epro2/.epru + 安全模糊测试 + MCP）
 # Windows PowerShell
 $env:PYTHONPATH="src"; python -m unittest discover -s tests -v
 # macOS / Linux

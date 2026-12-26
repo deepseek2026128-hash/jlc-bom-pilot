@@ -170,20 +170,31 @@ class CatalogPart:
 
     def unit_price_for_qty(self, total_qty: int) -> float:
         """Return applicable volume-break unit price (CNY) for `total_qty` pieces."""
+        fallback = float(self.unit_price_cny) if (math.isfinite(self.unit_price_cny) and self.unit_price_cny >= 0) else 0.0
         if not self.price_tiers:
-            return float(self.unit_price_cny)
+            return fallback
         qty = max(1, int(total_qty))
-        ordered = sorted(self.price_tiers, key=lambda r: int(r.get("min_qty", 1)))
-        chosen = ordered[0]
-        for tier in ordered:
-            if int(tier.get("min_qty", 1)) <= qty:
-                chosen = tier
+        valid_tiers: list[tuple[int, float]] = []
+        for tier in self.price_tiers:
+            if not isinstance(tier, dict):
+                continue
+            try:
+                mq = max(1, int(tier.get("min_qty", 1)))
+                val = float(tier["unit_price_cny"])
+            except (KeyError, ValueError, TypeError):
+                continue
+            if math.isfinite(val) and val >= 0:
+                valid_tiers.append((mq, val))
+        if not valid_tiers:
+            return fallback
+        valid_tiers.sort(key=lambda pair: pair[0])
+        chosen_price = valid_tiers[0][1]
+        for mq, val in valid_tiers:
+            if mq <= qty:
+                chosen_price = val
             else:
                 break
-        try:
-            return float(chosen["unit_price_cny"])
-        except (KeyError, ValueError, TypeError):
-            return float(self.unit_price_cny)
+        return chosen_price
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -29,12 +29,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from jlc_bom_pilot import __version__
 from jlc_bom_pilot.supply_chain.electrical_rules import is_fake_or_invalid_lcsc
 
 DEFAULT_CACHE_TTL_SEC = 24 * 3600  # 24 hours
 DEFAULT_USD_TO_CNY = 7.25
 DEFAULT_TIMEOUT_SEC = 5.0
-DEFAULT_USER_AGENT = "jlc-bom-pilot/0.2.0 (+https://github.com/deepseek2026128-hash/jlc-bom-pilot)"
+DEFAULT_USER_AGENT = f"jlc-bom-pilot/{__version__} (+https://github.com/deepseek2026128-hash/jlc-bom-pilot)"
 
 JLCSEARCH_LIST_URL = "https://jlcsearch.tscircuit.com/components/list.json"
 LCSC_DETAIL_URL = "https://wmsc.lcsc.com/ftps/wm/product/detail"
@@ -159,21 +160,31 @@ def select_unit_price_cny(
     fallback_price_cny: float,
 ) -> float:
     """Select the applicable volume-break unit price (CNY) for `total_qty`."""
+    safe_fallback = fallback_price_cny if (math.isfinite(fallback_price_cny) and fallback_price_cny >= 0) else 0.0
     if not price_tiers:
-        return fallback_price_cny
+        return safe_fallback
     qty = max(1, int(total_qty))
-    ordered = sorted(price_tiers, key=lambda r: int(r.get("min_qty", 1)))
-    chosen = ordered[0]
-    for tier in ordered:
-        if int(tier.get("min_qty", 1)) <= qty:
-            chosen = tier
+    valid_tiers: list[tuple[int, float]] = []
+    for tier in price_tiers:
+        if not isinstance(tier, dict):
+            continue
+        try:
+            mq = max(1, int(tier.get("min_qty", 1)))
+            val = float(tier["unit_price_cny"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        if math.isfinite(val) and val >= 0:
+            valid_tiers.append((mq, val))
+    if not valid_tiers:
+        return safe_fallback
+    valid_tiers.sort(key=lambda pair: pair[0])
+    chosen_price = valid_tiers[0][1]
+    for mq, val in valid_tiers:
+        if mq <= qty:
+            chosen_price = val
         else:
             break
-    try:
-        val = float(chosen["unit_price_cny"])
-        return val if math.isfinite(val) and val >= 0 else fallback_price_cny
-    except (KeyError, ValueError, TypeError):
-        return fallback_price_cny
+    return chosen_price
 
 
 def _default_http_get_json(url: str, timeout_sec: float) -> dict[str, Any]:
@@ -275,16 +286,26 @@ class LivePriceStockClient:
             return None
         with self._lock:
             entry = self._cache.get(lcsc_code)
-            if not entry:
+            if not isinstance(entry, dict):
                 return None
-            fetched = float(entry.get("fetched_at_epoch", 0.0))
-            if self._now() - fetched > self.cache_ttl_sec:
+            try:
+                fetched = float(entry.get("fetched_at_epoch", 0.0))
+            except (ValueError, TypeError):
+                return None
+            if not math.isfinite(fetched) or self._now() - fetched > self.cache_ttl_sec:
                 return None
             cloned = dict(entry)
         cloned["source"] = "cached_24h"
         try:
+            stock = int(cloned.get("stock"))
+            unit_cny = float(cloned.get("unit_price_cny"))
+            if stock < 0 or not math.isfinite(unit_cny) or unit_cny < 0:
+                return None
+            cloned["stock"] = stock
+            cloned["unit_price_cny"] = unit_cny
+            cloned["fetched_at_epoch"] = fetched
             return LivePriceQuote(**cloned)
-        except TypeError:
+        except (TypeError, ValueError):
             return None
 
     def _put_cached(self, quote: LivePriceQuote) -> None:

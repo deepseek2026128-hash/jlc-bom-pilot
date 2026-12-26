@@ -21,6 +21,7 @@ from typing import Any
 from jlc_bom_pilot.eda.client import EasyEdaCliClient
 from jlc_bom_pilot.eprj3.parser import (
     ParsedProject,
+    _safe_float,
     classify_component,
     infer_voltage_from_net_name,
     parse_eprj3_project,
@@ -560,9 +561,9 @@ class BomOptimizationAgent:
                     jlc_part_class=other.get("JLCPCB Part Class") or "Unknown",
                     description=desc,
                     datasheet=other.get("Datasheet", ""),
-                    x=float(item.get("x") or 0.0),
-                    y=float(item.get("y") or 0.0),
-                    rotation=float(item.get("rotation") or 0.0),
+                    x=_safe_float(item.get("x"), 0.0),
+                    y=_safe_float(item.get("y"), 0.0),
+                    rotation=_safe_float(item.get("rotation"), 0.0),
                     connected_nets=nets,
                     inferred_rail_voltage=inferred_rail,
                     tolerance=other.get("Tolerance", ""),
@@ -742,7 +743,11 @@ class BomOptimizationAgent:
         if not eval_items:
             return []
 
+        llm_decisions_by_prim: dict[str, dict[str, Any]] = {}
         llm_decisions_by_des: dict[str, dict[str, Any]] = {}
+        des_counts: dict[str, int] = defaultdict(int)
+        for comp, _cands in eval_items:
+            des_counts[comp.designator] += 1
         use_llm = self.llm.spec.protocol != "deterministic"
 
         if use_llm:
@@ -751,6 +756,7 @@ class BomOptimizationAgent:
                 cur_part = self.catalog.get(comp.lcsc_part)
                 payload.append(
                     {
+                        "primitive_id": comp.primitive_id,
                         "designator": comp.designator,
                         "category": comp.component_category,
                         "value": comp.value,
@@ -800,9 +806,17 @@ class BomOptimizationAgent:
                     "completion_tokens": llm_resp.completion_tokens,
                 }
             )
-            for item in llm_resp.parsed.get("decisions", []):
-                if isinstance(item, dict) and item.get("designator"):
-                    llm_decisions_by_des[str(item["designator"])] = item
+            decisions_raw = llm_resp.parsed.get("decisions")
+            if isinstance(decisions_raw, list):
+                for item in decisions_raw:
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("primitive_id"):
+                        llm_decisions_by_prim[str(item["primitive_id"])] = item
+                    if item.get("designator"):
+                        des_s = str(item["designator"])
+                        if des_s not in llm_decisions_by_des:
+                            llm_decisions_by_des[des_s] = item
 
         results: list[ReplacementProposal] = []
         for comp, cands in eval_items:
@@ -848,8 +862,12 @@ class BomOptimizationAgent:
                             break
                 return alts
 
-            if use_llm and comp.designator in llm_decisions_by_des:
-                dec = llm_decisions_by_des[comp.designator]
+            llm_dec = llm_decisions_by_prim.get(comp.primitive_id)
+            if llm_dec is None and des_counts.get(comp.designator, 0) == 1:
+                llm_dec = llm_decisions_by_des.get(comp.designator)
+
+            if use_llm and llm_dec is not None:
+                dec = llm_dec
                 action = str(dec.get("action", "keep")).strip().lower()
                 target_lcsc = str(dec.get("target_lcsc") or "").strip().upper()
                 reason = str(dec.get("reason", "")).strip()
@@ -1078,14 +1096,35 @@ class BomOptimizationAgent:
             if rep_target is None:
                 continue
 
-            econ = evaluate_group_economics(
-                group_count_per_board=len(group_props),
-                orig_part=cur_part,
-                cand_part=rep_target,
-                board_qty=board_qty,
-                feeder_fee_cny=eff_feeder,
-                orig_is_basic=orig_is_basic,
-            )
+            distinct_targets = {p.target_part.lcsc_part.upper() for p in group_props if p.target_part is not None}
+            if len(distinct_targets) == 1:
+                econ = evaluate_group_economics(
+                    group_count_per_board=len(group_props),
+                    orig_part=cur_part,
+                    cand_part=rep_target,
+                    board_qty=board_qty,
+                    feeder_fee_cny=eff_feeder,
+                    orig_is_basic=orig_is_basic,
+                )
+            else:
+                # Heterogeneous LLM targets for one original LCSC group: sum exact per-target unit deltas
+                total_orig_pcs = len(group_props) * max(1, int(board_qty))
+                orig_unit = cur_part.unit_price_for_qty(total_orig_pcs) if cur_part else 0.20
+                counts_by_tgt: dict[str, int] = defaultdict(int)
+                for p in group_props:
+                    if p.target_part is not None:
+                        counts_by_tgt[p.target_part.lcsc_part.upper()] += 1
+                unit_delta = 0.0
+                for p in group_props:
+                    if p.target_part is not None:
+                        t_pcs = counts_by_tgt[p.target_part.lcsc_part.upper()] * max(1, int(board_qty))
+                        unit_delta += (p.target_part.unit_price_for_qty(t_pcs) - orig_unit) * max(1, int(board_qty))
+                econ = {
+                    "feeder_saved_cny": round(eff_feeder, 2),
+                    "unit_cost_delta_cny": round(unit_delta, 2),
+                    "net_savings_cny": round(eff_feeder - unit_delta, 2),
+                    "breakeven_qty": None,
+                }
 
             for p in group_props:
                 p.breakeven_qty = econ["breakeven_qty"]
@@ -1226,7 +1265,7 @@ class BomOptimizationAgent:
                         best_cand = cand
 
             if best_cand is not None:
-                key = ((comp.lcsc_part or "").upper(), best_cand.lcsc_part.upper())
+                key = ((comp.lcsc_part or "").upper(), orig_pkg, best_cand.lcsc_part.upper())
                 if key not in grouped_hints:
                     sug_pkg = normalize_package(best_cand.package or best_cand.footprint_name)
                     grouped_hints[key] = {

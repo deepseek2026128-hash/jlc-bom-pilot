@@ -277,16 +277,19 @@ def infer_voltage_from_net_name(net_name: str) -> float | None:
     # Handle shorthand like 3V3, +3V3, 1V8, 2V5, 5V0, 12V0
     m_shorthand = re.search(r"(?:^|[^A-Z0-9])(\d+)V(\d+)(?:$|[^A-Z0-9])", name)
     if m_shorthand:
-        return float(f"{m_shorthand.group(1)}.{m_shorthand.group(2)}")
+        v = float(f"{m_shorthand.group(1)}.{m_shorthand.group(2)}")
+        return v if math.isfinite(v) else None
 
     # Handle explicit voltage like VBUS_20V, VIN_24V, +12V, VCC_5V, 48V_IN, +5V
     m_explicit = re.search(r"(\d+(?:\.\d+)?)V(?:\b|_|IN|OUT|RAIL|BUS|DC|\+|\-)", name)
     if m_explicit:
-        return float(m_explicit.group(1))
+        v = float(m_explicit.group(1))
+        return v if math.isfinite(v) else None
 
     m_suffix = re.search(r"(?:VBUS|VIN|VBAT|VCC|VDD|PWR|DC|HV)[_-]?(\d+(?:\.\d+)?)$", name)
     if m_suffix:
-        return float(m_suffix.group(1))
+        v = float(m_suffix.group(1))
+        return v if math.isfinite(v) else None
 
     return None
 
@@ -520,7 +523,8 @@ def parse_eprj3_project(project_dir: str | Path) -> ParsedProject:
             comp_attrs = attrs_by_parent.get(rec.rec_id, {})
             device_uuid = comp_attrs.get("Device", "")
             dev_meta = parsed.devices.get(device_uuid, {})
-            dev_attrs_raw = dev_meta.get("attributes", {}) if isinstance(dev_meta, dict) else {}
+            raw_dev_attrs = dev_meta.get("attributes", {}) if isinstance(dev_meta, dict) else {}
+            dev_attrs_raw = raw_dev_attrs if isinstance(raw_dev_attrs, dict) else {}
 
             # Merge DEVICE META fallback beneath non-empty component ATTR overrides
             merged_preview: dict[str, str] = {}
@@ -598,7 +602,8 @@ def parse_eprj3_project(project_dir: str | Path) -> ParsedProject:
 
             device_uuid = comp_attrs.get("Device", "")
             dev_meta = parsed.devices.get(device_uuid, {})
-            dev_attrs = dev_meta.get("attributes", {}) if isinstance(dev_meta, dict) else {}
+            raw_dev_attrs = dev_meta.get("attributes", {}) if isinstance(dev_meta, dict) else {}
+            dev_attrs = raw_dev_attrs if isinstance(raw_dev_attrs, dict) else {}
             dev_tags = dev_meta.get("tags", []) if isinstance(dev_meta, dict) and isinstance(dev_meta.get("tags"), list) else []
 
             merged_attrs: dict[str, str] = {}
@@ -618,7 +623,8 @@ def parse_eprj3_project(project_dir: str | Path) -> ParsedProject:
             if not add_into_bom:
                 continue
 
-            wire_attrs = rec.payload.get("attrs") or {}
+            raw_wire_attrs = rec.payload.get("attrs")
+            wire_attrs = raw_wire_attrs if isinstance(raw_wire_attrs, dict) else {}
             dev_name_obj = _parse_json_maybe(wire_attrs.get("DeviceName"))
             fp_name_obj = _parse_json_maybe(wire_attrs.get("FootprintName"))
 

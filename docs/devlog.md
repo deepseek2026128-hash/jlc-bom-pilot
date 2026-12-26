@@ -94,3 +94,16 @@
   - `reporting.py` 升级内联零 CDN SVG 成本曲线、健康分 KPI、跨封装建议卡、AVL 列及防 XSS 转义的浏览器一键导出 BOM CSV / 复制 LCSC 清单；
   - CLI 新增 `cross-check` / `export-cpl` / `--strategy` / `--export-cpl`，MCP Server 扩展至 **9 个标准工具**。
 - **验证**：新增 `tests/test_v03_volume_avl_pcb.py`（7 项专项测试），全量 **53/53 项自动化测试** 100% 通过，AST 静态审计 0 未用导入 / 0 裸异常，边缘 Fuzz 0 异常。
+
+## 2026-12-26 · Phase 10 — 第 5 轮全库逐行审查 + 对抗性深度 Fuzzing（13 项高危/边界缺陷清零）
+- **单位解析与安全隐患修复**：
+  - 修复 `parse_current_a` 在 Python Unicode `IGNORECASE` 下匹配希腊字母 `μ`（U+03BC）却未乘 `1e-6`、导致 `"100μA"` 被误算为 `100A`（100 万倍偏差！）的高危 Bug；
+  - 修复 `parse_power_w("1/0W")` 除零异常、`parse_resistance_ohms("阻值:...")` 浮点转换崩溃，以及所有单位解析器/轨压推断器在超大数值输入下的 `inf` 溢出；
+  - 修复 `catalog.py` 中 `"稳压二极管"` / `"精密电压基准"` 因包含 `"稳压"` 被误归类为 `ldo` 的分类漏洞；
+  - **API Key 安全加固**：`llm/providers.py` 将 Google Gemini API Key 由 URL 查询参数 `?key=...` 迁移至 `x-goog-api-key` 请求头，彻底杜绝异常日志与 Trace 泄露密钥；同时兼容 OpenAI/Anthropic/Google 返回 `usage: null` 或空 token 字段。
+- **多板 LLM 决策、容错缓存、CLI & MCP 鲁棒性**：
+  - `optimizer.py` 多板 LLM 决策改为优先按 `primitive_id` 匹配，避免双板同位号（如两块板均有 `R1`）互覆盖，并支持混合目标料号组精准核算净收益；
+  - `models.py` / `live_pricing.py` 全面加固损坏 `price_tiers` 与损坏 24h 磁盘缓存（`NaN`/`inf`/负价/非整数库存自动降级为缓存未命中）；
+  - `mcp/server.py` 严格校验非对象 JSON-RPC 请求（`-32600`）/非对象参数（`-32602`）与缺失必填字段；
+  - `cli.py` 自动创建 `--output-html` / `--output-report` 父目录，并支持 `init-policy` 与 `optimize` 读取 `.epro2` 同级目录 `.jlc-bom-pilot.json`；`parser.py`/`patcher.py`/`pcb.py` 全面防护非 dict `attrs`；`reporting.py` 浏览器一键导出补齐保留 IC 的原厂与型号信息。
+- **验证**：新增 `test_pass5_comprehensive_audit_regressions`，对抗性 Fuzzing 30 项异常全部清零，全量 **54/54 项自动化测试** 100% 通过，AST 静态检查 0 问题。

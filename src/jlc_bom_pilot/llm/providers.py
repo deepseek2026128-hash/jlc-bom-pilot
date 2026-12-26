@@ -328,8 +328,8 @@ class MultiProviderLlmClient:
             )
         if not content:
             raise RuntimeError(f"Empty content returned by provider '{self.provider}' ({self.model})")
-        usage = data.get("usage", {})
-        return str(content), int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        return str(content), int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
 
     def _call_anthropic(self, system_prompt: str, user_prompt: str) -> tuple[str, int, int]:
         url = f"{self.base_url}/v1/messages"
@@ -346,32 +346,37 @@ class MultiProviderLlmClient:
             "messages": [{"role": "user", "content": user_prompt}],
         }
         data = self._post_json(url, headers, body)
-        blocks = data.get("content", [])
+        blocks = data.get("content") if isinstance(data.get("content"), list) else []
         text = "\n".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
         if not text.strip():
             raise RuntimeError(f"Empty content returned by Anthropic ({self.model})")
-        usage = data.get("usage", {})
-        return text, int(usage.get("input_tokens", 0)), int(usage.get("output_tokens", 0))
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        return text, int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
 
     def _call_google(self, system_prompt: str, user_prompt: str) -> tuple[str, int, int]:
-        url = f"{self.base_url}/models/{self.model}:generateContent?key={self.api_key}"
-        headers = {"Content-Type": "application/json"}
+        # Pass API key via x-goog-api-key header instead of URL query string so keys never leak in error logs
+        url = f"{self.base_url}/models/{self.model}:generateContent"
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": self.api_key,
+        }
         body = {
             "system_instruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
             "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
         }
         data = self._post_json(url, headers, body)
-        cands = data.get("candidates", [])
-        parts = cands[0].get("content", {}).get("parts", []) if cands and isinstance(cands[0], dict) else []
+        cands = data.get("candidates") if isinstance(data.get("candidates"), list) else []
+        first_content = cands[0].get("content") if cands and isinstance(cands[0], dict) else None
+        parts = first_content.get("parts") if isinstance(first_content, dict) and isinstance(first_content.get("parts"), list) else []
         text = "\n".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and "text" in p)
         if not text.strip():
             raise RuntimeError(f"Empty candidates returned by Google Gemini ({self.model})")
-        usage = data.get("usageMetadata", {})
+        usage = data.get("usageMetadata") if isinstance(data.get("usageMetadata"), dict) else {}
         return (
             text,
-            int(usage.get("promptTokenCount", 0)),
-            int(usage.get("candidatesTokenCount", 0)),
+            int(usage.get("promptTokenCount") or 0),
+            int(usage.get("candidatesTokenCount") or 0),
         )
 
 

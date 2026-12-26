@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 import sys
 from typing import Any
 
@@ -154,9 +155,20 @@ MCP_TOOLS: list[dict[str, Any]] = [
 ]
 
 
+def _require_str_arg(arguments: dict[str, Any], key: str) -> str:
+    val = arguments.get(key)
+    if val is None or not str(val).strip():
+        raise ValueError(f"Missing required argument: '{key}'")
+    return str(val)
+
+
 def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(arguments, dict):
+        raise ValueError("Tool arguments must be a JSON object")
+
     if name == "jlc_bom_inspect":
-        with open_project_workspace(arguments["project_dir"]) as (work_dir, _is_epro2, _out_epro2):
+        proj = _require_str_arg(arguments, "project_dir")
+        with open_project_workspace(proj) as (work_dir, _is_epro2, _out_epro2):
             parsed = parse_eprj3_project(work_dir)
         return {
             "project_name": parsed.project_name,
@@ -166,6 +178,7 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         }
 
     if name == "jlc_bom_audit":
+        proj = _require_str_arg(arguments, "project_dir")
         board_qty = int(arguments.get("board_qty", 5))
         if board_qty < 1:
             raise ValueError(f"board_qty must be >= 1, got {board_qty}")
@@ -173,17 +186,21 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             use_live_eda=bool(arguments.get("live_eda", False)),
             use_live_pricing=bool(arguments.get("live_pricing", False)),
         )
-        with open_project_workspace(arguments["project_dir"]) as (work_dir, _is_epro2, _out_epro2):
+        with open_project_workspace(proj) as (work_dir, _is_epro2, _out_epro2):
             return agent.audit(work_dir, board_qty=board_qty)
 
     if name == "jlc_bom_optimize":
+        proj = _require_str_arg(arguments, "project_dir")
         board_qty = int(arguments.get("board_qty", 5))
         if board_qty < 1:
             raise ValueError(f"board_qty must be >= 1, got {board_qty}")
         with open_project_workspace(
-            arguments["project_dir"], repack_output=arguments.get("output_epro2")
+            proj, repack_output=arguments.get("output_epro2")
         ) as (work_dir, is_epro2, out_epro2):
-            policy = OptimizationPolicy.load_from_project(work_dir)
+            policy_dir = work_dir
+            if is_epro2 and not (work_dir / ".jlc-bom-pilot.json").exists():
+                policy_dir = Path(proj).resolve().parent
+            policy = OptimizationPolicy.load_from_project(policy_dir)
             if arguments.get("locked_designators"):
                 extra_locks = [str(x).strip() for x in arguments["locked_designators"] if str(x).strip()]
                 policy.locked_designators = sorted(set(policy.locked_designators + extra_locks))
@@ -220,7 +237,8 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return out
 
     if name == "jlc_bom_verify":
-        with open_project_workspace(arguments["project_dir"]) as (work_dir, _is_epro2, _out_epro2):
+        proj = _require_str_arg(arguments, "project_dir")
+        with open_project_workspace(proj) as (work_dir, _is_epro2, _out_epro2):
             rep = verify_project_after_patch(
                 work_dir,
                 eda_client=None if bool(arguments.get("no_eda_verify", False)) else EasyEdaCliClient(),
@@ -233,7 +251,7 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         limit = int(arguments.get("limit", 5))
         if limit < 1:
             raise ValueError(f"limit must be >= 1, got {limit}")
-        q = str(arguments["query"]).strip()
+        q = _require_str_arg(arguments, "query").strip()
         catalog = PartCatalog(use_live=live, use_live_pricing=live_pricing)
         if live:
             parts = catalog.live_search_keywords([q], limit=limit)
@@ -253,30 +271,36 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         return {"source": "builtin_snapshot", "count": len(matched[:limit]), "parts": matched[:limit]}
 
     if name == "jlc_bom_export_csv":
-        with open_project_workspace(arguments["project_dir"]) as (work_dir, _is_epro2, _out_epro2):
+        proj = _require_str_arg(arguments, "project_dir")
+        out_path = _require_str_arg(arguments, "output_path")
+        with open_project_workspace(proj) as (work_dir, _is_epro2, _out_epro2):
             parsed = parse_eprj3_project(work_dir)
-        return export_jlc_smt_bom_csv(parsed.components, arguments["output_path"])
+        return export_jlc_smt_bom_csv(parsed.components, out_path)
 
     if name == "jlc_bom_rollback":
-        if is_epro2_archive(arguments["project_dir"]):
+        proj = _require_str_arg(arguments, "project_dir")
+        if is_epro2_archive(proj):
             raise ValueError("Source .epro2 archives are never modified in place; rollback applies to .eprj3 directories.")
-        root = resolve_project_dir(arguments["project_dir"])
+        root = resolve_project_dir(proj)
         target = resolve_backup_snapshot(root, arguments.get("backup_id"))
         restored = rollback_backup(root, target)
         return {"ok": True, "backup_used": target.name, "restored_files": restored}
 
     if name == "jlc_bom_cross_check":
-        with open_project_workspace(arguments["project_dir"]) as (work_dir, _is_epro2, _out_epro2):
+        proj = _require_str_arg(arguments, "project_dir")
+        with open_project_workspace(proj) as (work_dir, _is_epro2, _out_epro2):
             rep = cross_check_sch_pcb(work_dir)
         return rep.to_dict()
 
     if name == "jlc_bom_export_cpl":
+        proj = _require_str_arg(arguments, "project_dir")
+        out_path = _require_str_arg(arguments, "output_path")
         include_mech = bool(arguments.get("include_mechanical", False))
-        with open_project_workspace(arguments["project_dir"]) as (work_dir, _is_epro2, _out_epro2):
+        with open_project_workspace(proj) as (work_dir, _is_epro2, _out_epro2):
             bom_comps = None if include_mech else parse_eprj3_project(work_dir).components
             return export_jlc_smt_cpl_csv(
                 work_dir,
-                arguments["output_path"],
+                out_path,
                 bom_components=bom_comps,
                 board_filter=arguments.get("board_filter"),
                 include_mechanical=include_mech,
@@ -286,9 +310,22 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def handle_jsonrpc_request(request: dict[str, Any]) -> dict[str, Any] | None:
+    if not isinstance(request, dict):
+        return {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32600, "message": "Invalid Request: expected JSON object"},
+        }
     req_id = request.get("id")
     method = request.get("method", "")
-    params = request.get("params") or {}
+    raw_params = request.get("params")
+    if raw_params is not None and not isinstance(raw_params, dict):
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32602, "message": "Invalid params: expected JSON object"},
+        }
+    params = raw_params or {}
 
     if method == "notifications/initialized":
         return None

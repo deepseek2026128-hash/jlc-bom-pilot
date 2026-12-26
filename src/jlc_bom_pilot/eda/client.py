@@ -75,13 +75,26 @@ class EasyEdaCliClient:
             combined = (proc.stderr or "").strip()
 
         # Extract the first valid JSON envelope line (CLI may print warnings before/after)
-        for line in combined.splitlines():
-            line = line.strip()
-            if line.startswith("{") and line.endswith("}"):
+        for stream_txt in ((proc.stdout or "").strip(), (proc.stderr or "").strip()):
+            if not stream_txt:
+                continue
+            for line in stream_txt.splitlines():
+                line = line.strip()
+                if line.startswith("{") and line.endswith("}"):
+                    try:
+                        obj = json.loads(line)
+                        if isinstance(obj, dict):
+                            return obj
+                    except json.JSONDecodeError:
+                        continue
+            # Fallback: full multi-line JSON object
+            if stream_txt.startswith("{") and stream_txt.endswith("}"):
                 try:
-                    return json.loads(line)
+                    obj = json.loads(stream_txt)
+                    if isinstance(obj, dict):
+                        return obj
                 except json.JSONDecodeError:
-                    continue
+                    pass
 
         return {
             "ok": False,
@@ -418,9 +431,11 @@ return {
         inline_args = args_json is not None and len(args_json) > 8000
         script_body = js_code
         if inline_args and args_json is not None:
-            # Inline large args payload inside temp JS file to stay well below Windows 32KB CreateProcess limit
+            # Inline large args payload inside temp JS file to stay well below Windows 32KB CreateProcess limit;
+            # use ensure_ascii=True so U+2028/U+2029 never break JS string literals.
+            safe_js_args = json.dumps(args_obj, ensure_ascii=True)
             script_body = (
-                f"const __INLINE_CLI_ARGS__ = {args_json};\n"
+                f"const __INLINE_CLI_ARGS__ = {safe_js_args};\n"
                 + js_code.replace("__CLI__.args", "__INLINE_CLI_ARGS__")
             )
 

@@ -109,10 +109,13 @@ def run_matrix(
 
     for tgt in targets:
         provider = str(tgt["provider"]).strip().lower()
+        if provider not in PROVIDER_REGISTRY:
+            raise ValueError(f"Unsupported provider '{provider}' in {config_path}")
         model = tgt.get("model")
         spec = PROVIDER_REGISTRY[provider]
         vendor_label = str(tgt.get("vendor") or spec.vendor)
-        custom_key = os.environ.get(str(tgt["api_key_env"]), "") if tgt.get("api_key_env") else None
+        has_custom_key_env = bool(tgt.get("api_key_env"))
+        custom_key = os.environ.get(str(tgt["api_key_env"]), "") if has_custom_key_env else None
         custom_base = tgt.get("base_url")
         client = MultiProviderLlmClient(
             provider=provider,
@@ -120,6 +123,9 @@ def run_matrix(
             api_key=custom_key,
             base_url=custom_base,
         )
+        # If an explicit api_key_env was configured but is unset, do NOT silently fall back to another env var
+        if has_custom_key_env and not custom_key:
+            client.api_key = ""
         if only_configured and not client.is_configured():
             summary_rows.append(
                 {
@@ -181,7 +187,8 @@ def run_matrix(
                         }
                     )
                     vendor_slug = "".join(ch if ch.isalnum() else "_" for ch in vendor_label.lower()).strip("_")
-                    (run_dir / f"{vendor_slug}_{case_name}.json").write_text(
+                    model_slug = "".join(ch if ch.isalnum() else "_" for ch in client.model.lower()).strip("_")[:40]
+                    (run_dir / f"{vendor_slug}_{model_slug}_{case_name}.json").write_text(
                         json.dumps(res.to_dict(), ensure_ascii=False, indent=2),
                         encoding="utf-8",
                     )

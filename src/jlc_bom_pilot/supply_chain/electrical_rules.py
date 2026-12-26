@@ -88,46 +88,52 @@ def normalize_package(pkg: str) -> str:
     return re.sub(r"[\s_-]+", "-", s)
 
 
+def _finite_float(val: float | None) -> float | None:
+    if val is None or not math.isfinite(val):
+        return None
+    return val
+
+
 def parse_resistance_ohms(text: str) -> float | None:
     """Parse resistance strings like '10kΩ', '5.1k', '22R', '2R2', '4K7', '0402 10kΩ', '阻值:10kΩ;'."""
     if not text:
         return None
     raw = text.strip()
     # 1. Explicit labeled field in LCSC Chinese/English description
-    m_lbl = re.search(r"(?:阻值|Resistance)\s*[:：]\s*([0-9.]+)\s*([mMkKgGrR])?(?:Ω|ohm)?", raw, re.IGNORECASE)
+    m_lbl = re.search(r"(?:阻值|Resistance)\s*[:：]\s*(\d+(?:\.\d+)?)(?![.\d])\s*([mMkKgGrR])?(?:Ω|ohm)?", raw, re.IGNORECASE)
     if m_lbl:
-        return _scale_ohms(float(m_lbl.group(1)), m_lbl.group(2) or "")
+        return _finite_float(_scale_ohms(float(m_lbl.group(1)), m_lbl.group(2) or ""))
 
     # 2. Infix notation anywhere as standalone token: 4K7, 2R2, 1M5
-    m_infix = re.search(r"(?<![A-Za-z0-9])(\d+)([RrKkMm])(\d+)(?![A-Za-z0-9])", raw)
+    m_infix = re.search(r"(?<![A-Za-z0-9.])(\d+)([RrKkMm])(\d+)(?![A-Za-z0-9.])", raw)
     if m_infix:
         num = float(f"{m_infix.group(1)}.{m_infix.group(3)}")
         mult = {"R": 1.0, "K": 1e3, "M": 1e6}[m_infix.group(2).upper()]
-        return num * mult
+        return _finite_float(num * mult)
 
     # 3. Explicit ohm symbol or milli-ohm shorthand: '10kΩ', '22Ω', '100ohm', '100mR'
-    m_mr = re.search(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*m[Rr](?![A-Za-z0-9%])", raw)
+    m_mr = re.search(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)(?![.\d])\s*m[Rr](?![A-Za-z0-9%])", raw)
     if m_mr:
-        return float(m_mr.group(1)) * 1e-3
+        return _finite_float(float(m_mr.group(1)) * 1e-3)
 
-    m_ohm = re.search(r"(\d+(?:\.\d+)?)\s*([mMkKgG])?\s*(?:Ω|ohm)", raw, re.IGNORECASE)
+    m_ohm = re.search(r"(?<![.\d])(\d+(?:\.\d+)?)(?![.\d])\s*([mMkKgG])?\s*(?:Ω|ohm)", raw, re.IGNORECASE)
     if m_ohm:
-        return _scale_ohms(float(m_ohm.group(1)), m_ohm.group(2) or "")
+        return _finite_float(_scale_ohms(float(m_ohm.group(1)), m_ohm.group(2) or ""))
 
     # 4. Unit-suffixed token (e.g. '10k', '4.7K', '22R', '1M') — avoids matching package codes like '0402' or '1%'
     m_unit = re.search(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*([kKMGmrR])(?![A-Za-z0-9%])", raw)
     if m_unit:
-        return _scale_ohms(float(m_unit.group(1)), m_unit.group(2))
+        return _finite_float(_scale_ohms(float(m_unit.group(1)), m_unit.group(2)))
 
     # 5. Leading-R decimal shorthand only when entire value is e.g. 'R47' (0.47Ω) or 'R05' (0.05Ω)
     m_lead_r = re.fullmatch(r"\s*[Rr](\d{1,3})\s*", raw)
     if m_lead_r:
-        return float(f"0.{m_lead_r.group(1)}")
+        return _finite_float(float(f"0.{m_lead_r.group(1)}"))
 
-    # 5. Pure bare number only (e.g. "100" or "4700")
+    # 6. Pure bare number only (e.g. "100" or "4700")
     m_bare = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*", raw)
     if m_bare:
-        return float(m_bare.group(1))
+        return _finite_float(float(m_bare.group(1)))
     return None
 
 
@@ -153,10 +159,10 @@ def parse_labeled_voltage_v(text: str, labels: tuple[str, ...]) -> float | None:
             val = float(m.group(1))
             pref = m.group(2) or ""
             if pref in ("k", "K"):
-                return val * 1e3
+                return _finite_float(val * 1e3)
             if pref == "m":
-                return val * 1e-3
-            return val
+                return _finite_float(val * 1e-3)
+            return _finite_float(val)
     return parse_voltage_v(text)
 
 
@@ -170,10 +176,10 @@ def parse_labeled_current_a(text: str, labels: tuple[str, ...]) -> float | None:
             val = float(m.group(1))
             pref = (m.group(2) or "").lower()
             if pref == "m":
-                return val * 1e-3
+                return _finite_float(val * 1e-3)
             if pref in ("u", "µ", "μ"):
-                return val * 1e-6
-            return val
+                return _finite_float(val * 1e-6)
+            return _finite_float(val)
     return parse_current_a(text)
 
 
@@ -187,21 +193,21 @@ def parse_capacitance_farads(text: str) -> float | None:
         val = float(m.group(1))
         prefix = (m.group(2) or "").lower()
         mult = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "m": 1e-3, "": 1.0}[prefix]
-        return val * mult
+        return _finite_float(val * mult)
     # Infix capacitor notation: '4u7', '2n2', '4p7'
     m_infix = re.search(r"(?<![A-Za-z0-9])(\d+)([pPnNuU])(\d+)(?![A-Za-z0-9])", s)
     if m_infix:
         val = float(f"{m_infix.group(1)}.{m_infix.group(3)}")
         prefix = m_infix.group(2).lower()
         mult = {"p": 1e-12, "n": 1e-9, "u": 1e-6}[prefix]
-        return val * mult
+        return _finite_float(val * mult)
     # Common schematic shorthand without trailing 'F': '100n', '0.1u', '22p' (excludes 'm' to avoid '5mm')
     m_short = re.search(r"(?<![A-Za-z0-9.])(\d+(?:\.\d+)?)\s*([pPnNuU])(?![A-Za-z0-9%])", s)
     if m_short:
         val = float(m_short.group(1))
         prefix = m_short.group(2).lower()
         mult = {"p": 1e-12, "n": 1e-9, "u": 1e-6}[prefix]
-        return val * mult
+        return _finite_float(val * mult)
     return None
 
 
@@ -218,23 +224,23 @@ def parse_voltage_v(text: str) -> float | None:
         val *= 1e3
     elif pref == "m":
         val *= 1e-3
-    return val
+    return _finite_float(val)
 
 
 def parse_current_a(text: str) -> float | None:
-    """Parse current rating strings like '1A', '800mA', '1.2A'."""
+    """Parse current rating strings like '1A', '800mA', '100μA', '1.2A'."""
     if not text:
         return None
-    m = re.search(r"(\d+(?:\.\d+)?)\s*(m|u|µ)?A", text, re.IGNORECASE)
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(m|u|µ|μ)?A", text, re.IGNORECASE)
     if not m:
         return None
     val = float(m.group(1))
     prefix = (m.group(2) or "").lower()
     if prefix == "m":
         val *= 1e-3
-    elif prefix in ("u", "µ"):
+    elif prefix in ("u", "µ", "μ"):
         val *= 1e-6
-    return val
+    return _finite_float(val)
 
 
 def parse_power_w(text: str) -> float | None:
@@ -243,14 +249,17 @@ def parse_power_w(text: str) -> float | None:
         return None
     m_frac = re.search(r"(\d+)\s*/\s*(\d+)\s*W", text, re.IGNORECASE)
     if m_frac:
-        return float(m_frac.group(1)) / float(m_frac.group(2))
+        denom = float(m_frac.group(2))
+        if denom <= 0:
+            return None
+        return _finite_float(float(m_frac.group(1)) / denom)
     m = re.search(r"(\d+(?:\.\d+)?)\s*(m)?W", text, re.IGNORECASE)
     if not m:
         return None
     val = float(m.group(1))
     if m.group(2):
         val *= 1e-3
-    return val
+    return _finite_float(val)
 
 
 def parse_tolerance_pct(text: str) -> float | None:
@@ -258,7 +267,7 @@ def parse_tolerance_pct(text: str) -> float | None:
     if not text:
         return None
     m = re.search(r"(\d+(?:\.\d+)?)\s*%", text)
-    return float(m.group(1)) if m else None
+    return _finite_float(float(m.group(1))) if m else None
 
 
 def extract_dielectric(text: str) -> str | None:

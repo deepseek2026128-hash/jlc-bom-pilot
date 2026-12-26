@@ -254,7 +254,8 @@ def apply_proposals_to_eprj3(
 
                     # Update COMPONENT DeviceName display name ONLY if a valid DeviceName dict already existed
                     comp_payload = dict(comp_rec.payload)
-                    wire_attrs = dict(comp_payload.get("attrs") or {})
+                    raw_wa = comp_payload.get("attrs")
+                    wire_attrs = dict(raw_wa) if isinstance(raw_wa, dict) else {}
                     raw_dn = wire_attrs.get("DeviceName")
                     if isinstance(raw_dn, str) and raw_dn.strip():
                         try:
