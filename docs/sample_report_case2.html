@@ -8,18 +8,20 @@
   :root { --bg:#0b1120; --panel:#111827; --border:#1f2937; --text:#e5e7eb; --muted:#9ca3af; --accent:#38bdf8; --green:#22c55e; --red:#ef4444; --amber:#f59e0b; --purple:#a855f7; }
   * { box-sizing:border-box; }
   body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); line-height:1.55; }
-  .wrap { max-width:1240px; margin:0 auto; padding:28px 20px 56px; }
+  .wrap { max-width:1280px; margin:0 auto; padding:28px 20px 56px; }
   header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-end; gap:12px; border-bottom:1px solid var(--border); padding-bottom:16px; margin-bottom:22px; }
   h1 { margin:0; font-size:24px; color:#f8fafc; }
   h2 { margin:0 0 14px; font-size:17px; color:#f1f5f9; }
   .tag { display:inline-block; font-size:12px; padding:3px 9px; border-radius:999px; background:#1e293b; color:var(--accent); border:1px solid #334155; }
-  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:14px; margin-bottom:22px; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(215px,1fr)); gap:14px; margin-bottom:22px; }
   .kpi { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:16px; }
   .kpi-title { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
-  .kpi-val { font-size:26px; font-weight:700; margin-top:6px; color:#f8fafc; }
+  .kpi-val { font-size:24px; font-weight:700; margin-top:6px; color:#f8fafc; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
   .kpi-sub { font-size:12px; color:var(--green); margin-top:4px; }
   .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:18px; margin-bottom:18px; }
-  .vol-row { display:grid; grid-template-columns:68px 1fr 150px; gap:12px; align-items:center; margin-bottom:10px; }
+  .svg-wrap { background:#0f172a; border:1px solid var(--border); border-radius:8px; padding:10px; margin-bottom:14px; }
+  .svg-wrap svg { width:100%; height:auto; max-height:210px; display:block; }
+  .vol-row { display:grid; grid-template-columns:68px 1fr 160px; gap:12px; align-items:center; margin-bottom:10px; }
   .vol-label { font-weight:600; color:#cbd5e1; }
   .bar-track { background:#1e293b; border-radius:6px; overflow:hidden; margin:3px 0; }
   .bar { font-size:12px; padding:3px 8px; white-space:nowrap; font-weight:600; color:#fff; }
@@ -29,10 +31,14 @@
   .vol-save.neg { color:var(--amber); }
   .guard-item { border-left:3px solid var(--red); background:#1f1215; padding:10px 12px; border-radius:6px; margin-bottom:8px; }
   .guard-reason { font-size:12px; color:#fca5a5; margin-top:4px; }
+  .hint-item { border-left:3px solid var(--amber); background:#1c170d; padding:10px 12px; border-radius:6px; margin-bottom:8px; }
+  .hint-reason { font-size:12px; color:#fde68a; margin-top:4px; }
   .toolbar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; align-items:center; }
   .toolbar button { background:#1e293b; color:var(--text); border:1px solid #334155; border-radius:8px; padding:6px 12px; cursor:pointer; font-size:13px; }
   .toolbar button.active { background:var(--accent); color:#0b1120; font-weight:700; border-color:var(--accent); }
-  .toolbar input { margin-left:auto; background:#0f172a; color:var(--text); border:1px solid #334155; border-radius:8px; padding:6px 12px; font-size:13px; min-width:220px; }
+  .toolbar button.export-btn { background:#0f291e; color:#86efac; border-color:#166534; font-weight:600; }
+  .toolbar button.export-btn:hover { background:#14532d; }
+  .toolbar input { margin-left:auto; background:#0f172a; color:var(--text); border:1px solid #334155; border-radius:8px; padding:6px 12px; font-size:13px; min-width:210px; }
   table { width:100%; border-collapse:collapse; font-size:13px; }
   th, td { text-align:left; padding:10px 8px; border-bottom:1px solid var(--border); vertical-align:top; }
   th { color:var(--muted); font-weight:600; font-size:12px; }
@@ -47,6 +53,7 @@
   .ver-list { list-style:none; padding:0; margin:0 0 8px; }
   .ver-list li { margin-bottom:6px; }
   .muted { color:var(--muted); font-size:13px; }
+  #toast { position:fixed; bottom:20px; right:20px; background:#14532d; color:#dcfce7; padding:8px 14px; border-radius:8px; font-size:13px; display:none; border:1px solid #22c55e; z-index:99; }
 </style>
 </head>
 <body>
@@ -54,12 +61,19 @@
   <header>
     <div>
       <h1>JLC-BOM-Pilot 供应链优化可视化报告</h1>
-      <div class="sub">工程：D:\jlc\examples\case2_typec_pd_power | 引擎：deterministic (rule-engine-v1) | 模式：offline_deterministic_catalog | 价格库存源：builtin_snapshot</div>
+      <div class="sub">工程：D:\jlc\examples\case2_typec_pd_power | 策略：auto | 引擎：deterministic (rule-engine-v1) | 模式：offline_deterministic_catalog | 价格库存源：builtin_snapshot</div>
     </div>
     <span class="tag">#嘉立创EDA AI生态热身赛 · AI Agent 赛道</span>
   </header>
 
   <section class="kpis">
+    
+        <div class="kpi">
+          <div class="kpi-title">供应链健康评分 (Health Score)</div>
+          <div class="kpi-val">52 → 86 <span class="badge ok">Grade B</span></div>
+          <div class="kpi-sub">提升 +33.3 分（基础库 22/30 · 零风险 25/25 · AVL 9/15）</div>
+        </div>
+        
     <div class="kpi">
       <div class="kpi-title">基础库覆盖率 (Basic Coverage)</div>
       <div class="kpi-val">0.0% → 75.0%</div>
@@ -84,6 +98,23 @@
 
   <section class="card">
     <h2>一、 多批量贴片成本曲线（5 / 20 / 100 / 500 片对比）</h2>
+    
+    <div class="svg-wrap">
+      <svg viewBox="0 0 680 195" role="img" aria-label="多批量 SMT 总成本对比曲线">
+        <line x1="64" y1="24.0" x2="656" y2="24.0" stroke="#1f2937" stroke-dasharray="3 3" /><text x="56" y="28.0" text-anchor="end" font-size="10" fill="#9ca3af">¥1627</text><line x1="64" y1="69.7" x2="656" y2="69.7" stroke="#1f2937" stroke-dasharray="3 3" /><text x="56" y="73.7" text-anchor="end" font-size="10" fill="#9ca3af">¥1085</text><line x1="64" y1="115.3" x2="656" y2="115.3" stroke="#1f2937" stroke-dasharray="3 3" /><text x="56" y="119.3" text-anchor="end" font-size="10" fill="#9ca3af">¥542</text><line x1="64" y1="161.0" x2="656" y2="161.0" stroke="#1f2937" stroke-dasharray="3 3" /><text x="56" y="165.0" text-anchor="end" font-size="10" fill="#9ca3af">¥0</text>
+        <polyline fill="none" stroke="#94a3b8" stroke-width="2.2" stroke-dasharray="6 4" points="64.0,148.1 261.3,144.8 458.7,127.1 656.0,38.7" />
+        <polyline fill="none" stroke="#22c55e" stroke-width="2.8" points="64.0,156.6 261.3,153.5 458.7,137.0 656.0,54.5" />
+        <circle cx="64.0" cy="148.1" r="4" fill="#94a3b8" /><circle cx="64.0" cy="156.6" r="4.5" fill="#22c55e" stroke="#0b1120" stroke-width="1.5" /><circle cx="261.3" cy="144.8" r="4" fill="#94a3b8" /><circle cx="261.3" cy="153.5" r="4.5" fill="#22c55e" stroke="#0b1120" stroke-width="1.5" /><circle cx="458.7" cy="127.1" r="4" fill="#94a3b8" /><circle cx="458.7" cy="137.0" r="4.5" fill="#22c55e" stroke="#0b1120" stroke-width="1.5" /><circle cx="656.0" cy="38.7" r="4" fill="#94a3b8" /><circle cx="656.0" cy="54.5" r="4.5" fill="#22c55e" stroke="#0b1120" stroke-width="1.5" />
+        <text x="64.0" y="185" text-anchor="middle" font-size="11" fill="#cbd5e1">5 片</text><text x="261.3" y="185" text-anchor="middle" font-size="11" fill="#cbd5e1">20 片</text><text x="458.7" y="185" text-anchor="middle" font-size="11" fill="#cbd5e1">100 片</text><text x="656.0" y="185" text-anchor="middle" font-size="11" fill="#cbd5e1">500 片</text>
+        <g transform="translate(70, 12)">
+          <line x1="0" y1="0" x2="18" y2="0" stroke="#94a3b8" stroke-width="2.2" stroke-dasharray="5 3" />
+          <text x="24" y="4" font-size="11" fill="#cbd5e1">优化前总成本</text>
+          <line x1="112" y1="0" x2="130" y2="0" stroke="#22c55e" stroke-width="2.8" />
+          <text x="136" y="4" font-size="11" fill="#86efac">优化后总成本</text>
+        </g>
+      </svg>
+    </div>
+    
     
             <div class="vol-row">
               <div class="vol-label">5 片</div>
@@ -122,6 +153,22 @@
             </div>
             
   </section>
+
+  
+        <section class="card">
+          <h2>跨封装改板降本建议（仅提示，不自动修改焊盘）</h2>
+          
+                <div class="hint-item">
+                  <span class="badge warn">跨封装建议</span>
+                  <strong>C1</strong>
+                  <code>C96123</code> (0603)
+                  → <code>C440198</code> (0805)
+                  <span class="badge ok">预计省 ¥20</span>
+                  <div class="hint-reason">若 PCB 布局空间允许将焊盘从 0603 调整为 0805，可安全切换至基础库 C440198（50V X5R，库存 185,000），预计额外节省 SMT 换料费 ¥20。</div>
+                </div>
+                
+        </section>
+        
 
   <section class="card">
     <h2>二、 确定性电气安全门禁拦截记录（防烧板保护审计）</h2>
@@ -209,19 +256,21 @@
   </section>
 
   <section class="card">
-    <h2>三、 逐器件优化明细（支持筛选与搜索）</h2>
+    <h2>三、 逐器件优化明细（支持筛选、搜索与一键导出）</h2>
     <div class="toolbar">
       <button class="active" onclick="filterRows('all', this)">全部 (8)</button>
       <button onclick="filterRows('replace', this)">基础库替换</button>
       <button onclick="filterRows('consolidate', this)">料号合并</button>
       <button onclick="filterRows('keep', this)">安全保留</button>
       <button onclick="filterRows('blocked', this)">含门禁拦截</button>
+      <button class="export-btn" onclick="downloadBomCsv()">导出 BOM CSV</button>
+      <button class="export-btn" onclick="copyLcscList()">复制 LCSC 采购清单</button>
       <input id="searchBox" type="text" placeholder="搜索位号 / C编号 / 理由..." oninput="applySearch()" />
     </div>
     <table>
       <thead>
         <tr>
-          <th>位号 / Unique ID</th><th>动作</th><th>原器件</th><th>目标器件</th><th>规格 / 封装</th><th>安全门禁</th><th>工程理由与证据链</th>
+          <th>位号 / Unique ID</th><th>动作</th><th>原器件</th><th>目标器件</th><th>已验证备选 AVL</th><th>规格 / 封装</th><th>安全门禁</th><th>工程理由与证据链</th>
         </tr>
       </thead>
       <tbody id="bomBody">
@@ -231,6 +280,7 @@
               <td><span class="badge neutral">keep</span></td>
               <td><code>C96123</code><div class="sub">Extended Part</div></td>
               <td>—</td>
+              <td><span class='muted'>—</span></td>
               <td>10uF / 0603</td>
               <td><span class='badge danger'>拦截 2 项</span></td>
               <td>保持原器件 C96123：同封装基础库候选均未通过电气安全门禁（已拦截：C96446(R04: Rail voltage derating violated! Net rail=20V requires &gt;= 30V (1.5x), candidate is only 25V); C19702(R04: Rail voltage derating violated! Net rail=20V requires &gt;= 30V (1.5x), candidate is only 10V)）。 若需降本，可人工评估调整 PCB 焊盘至更大封装（如 0805 50V 基础库 C440198）。</td>
@@ -241,6 +291,7 @@
               <td><span class="badge ok">replace</span></td>
               <td><code>C54916824</code><div class="sub">Extended Part</div></td>
               <td><code>C440198</code> <span class='sub'>Basic Part | 库存 185,000 · ¥0.2800</span></td>
+              <td><span class='muted'>—</span></td>
               <td>10uF / 0805</td>
               <td><span class='badge danger'>拦截 1 项</span></td>
               <td>升级为立创基础库（免 SMT 换料费） → C440198（muRata(村田) GRM21BR61H106KE43L，封装 0805，电气安全门禁全项通过；同时安全门禁拦截了 1 个不达标候选（如耐压/介质/伪号不符））。</td>
@@ -251,6 +302,7 @@
               <td><span class="badge ok">replace</span></td>
               <td><code>C159001</code><div class="sub">Extended Part</div></td>
               <td><code>C307331</code> <span class='sub'>Basic Part | 库存 185,000 · ¥0.0250</span></td>
+              <td><span class='muted'>—</span></td>
               <td>100nF / 0402</td>
               <td><span class='badge danger'>拦截 1 项</span></td>
               <td>升级为立创基础库（免 SMT 换料费） → C307331（SAMSUNG(三星) CL05B104KB54PNC，封装 0402，电气安全门禁全项通过；同时安全门禁拦截了 1 个不达标候选（如耐压/介质/伪号不符））。</td>
@@ -261,6 +313,7 @@
               <td><span class="badge ok">replace</span></td>
               <td><code>C325521</code><div class="sub">Extended Part</div></td>
               <td><code>C25905</code> <span class='sub'>Basic Part | 库存 185,000 · ¥0.0080</span></td>
+              <td><code>C543802</code> <code>C542993</code><div class='sub'>Extended 4,200 · Extended 4,200</div></td>
               <td>5.1kΩ / 0402</td>
               <td><span class='badge danger'>拦截 2 项</span></td>
               <td>升级为立创基础库（免 SMT 换料费） → C25905（UNI-ROYAL(厚声) 0402WGF5101TCE，封装 0402，电气安全门禁全项通过；同时安全门禁拦截了 2 个不达标候选（如耐压/介质/伪号不符））。</td>
@@ -271,6 +324,7 @@
               <td><span class="badge ok">replace</span></td>
               <td><code>C325521</code><div class="sub">Extended Part</div></td>
               <td><code>C25905</code> <span class='sub'>Basic Part | 库存 185,000 · ¥0.0080</span></td>
+              <td><code>C543802</code> <code>C542993</code><div class='sub'>Extended 4,200 · Extended 4,200</div></td>
               <td>5.1kΩ / 0402</td>
               <td><span class='badge danger'>拦截 2 项</span></td>
               <td>升级为立创基础库（免 SMT 换料费） → C25905（UNI-ROYAL(厚声) 0402WGF5101TCE，封装 0402，电气安全门禁全项通过；同时安全门禁拦截了 2 个不达标候选（如耐压/介质/伪号不符））。</td>
@@ -281,6 +335,7 @@
               <td><span class="badge ok">replace</span></td>
               <td><code>C6961669</code><div class="sub">Extended Part</div></td>
               <td><code>C25744</code> <span class='sub'>Basic Part | 库存 185,000 · ¥0.0080</span></td>
+              <td><code>C705657</code> <code>C380740</code><div class='sub'>Extended 4,200 · Extended 4,200</div></td>
               <td>10kΩ / 0402</td>
               <td><span class='badge danger'>拦截 1 项</span></td>
               <td>升级为立创基础库（免 SMT 换料费） → C25744（UNI-ROYAL(厚声) 0402WGF1002TCE，封装 0402，电气安全门禁全项通过；同时安全门禁拦截了 1 个不达标候选（如耐压/介质/伪号不符））。</td>
@@ -291,6 +346,7 @@
               <td><span class="badge neutral">keep</span></td>
               <td><code>C2681561</code><div class="sub">Extended Part</div></td>
               <td>—</td>
+              <td><span class='muted'>—</span></td>
               <td>CH224K / ESSOP-10</td>
               <td><span class='badge ok'>PASS</span></td>
               <td>保持原器件 C2681561（专用 IC 或同封装暂无更优基础库现货替代）。</td>
@@ -301,6 +357,7 @@
               <td><span class="badge ok">replace</span></td>
               <td><code>C2891839</code><div class="sub">Extended Part</div></td>
               <td><code>C6186</code> <span class='sub'>Basic Part | 库存 185,000 · ¥0.4500</span></td>
+              <td><code>C28642131</code> <code>C55488493</code><div class='sub'>Extended 4,200 · Extended 4,200</div></td>
               <td>3.3V / SOT-223</td>
               <td><span class='badge danger'>拦截 1 项</span></td>
               <td>升级为立创基础库（免 SMT 换料费） → C6186（Advanced Monolithic Systems AMS1117-3.3，封装 SOT-223，电气安全门禁全项通过；同时安全门禁拦截了 1 个不达标候选（如耐压/介质/伪号不符））。</td>
@@ -312,11 +369,20 @@
 
   
 </div>
+<div id="toast"></div>
 <script>
+const OPTIMIZED_BOM = [{"comment": "10uF", "designator": "C1", "footprint": "0603", "lcsc": "C96123", "jlc_class": "Extended Part", "manufacturer": "", "mpn": "", "qty": 1, "avl": ""}, {"comment": "10uF", "designator": "C2", "footprint": "0805", "lcsc": "C440198", "jlc_class": "Basic Part", "manufacturer": "muRata(村田)", "mpn": "GRM21BR61H106KE43L", "qty": 1, "avl": ""}, {"comment": "100nF", "designator": "C3", "footprint": "0402", "lcsc": "C307331", "jlc_class": "Basic Part", "manufacturer": "SAMSUNG(三星)", "mpn": "CL05B104KB54PNC", "qty": 1, "avl": ""}, {"comment": "5.1kΩ", "designator": "R1,R2", "footprint": "0402", "lcsc": "C25905", "jlc_class": "Basic Part", "manufacturer": "UNI-ROYAL(厚声)", "mpn": "0402WGF5101TCE", "qty": 2, "avl": "C543802 / C542993"}, {"comment": "10kΩ", "designator": "R3", "footprint": "0402", "lcsc": "C25744", "jlc_class": "Basic Part", "manufacturer": "UNI-ROYAL(厚声)", "mpn": "0402WGF1002TCE", "qty": 1, "avl": "C705657 / C380740"}, {"comment": "CH224K", "designator": "U1", "footprint": "ESSOP-10", "lcsc": "C2681561", "jlc_class": "Extended Part", "manufacturer": "", "mpn": "", "qty": 1, "avl": ""}, {"comment": "3.3V", "designator": "U2", "footprint": "SOT-223", "lcsc": "C6186", "jlc_class": "Basic Part", "manufacturer": "Advanced Monolithic Systems", "mpn": "AMS1117-3.3", "qty": 1, "avl": "C28642131 / C55488493"}];
 let currentFilter = 'all';
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => { el.style.display = 'none'; }, 2600);
+}
 function filterRows(mode, btn) {
   currentFilter = mode;
-  document.querySelectorAll('.toolbar button').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.toolbar button:not(.export-btn)').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
   applySearch();
 }
@@ -329,6 +395,42 @@ function applySearch() {
     const matchText = !q || tr.innerText.toLowerCase().includes(q);
     tr.style.display = (matchFilter && matchText) ? '' : 'none';
   });
+}
+function csvCell(v) {
+  const s = String(v == null ? '' : v);
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function downloadBomCsv() {
+  const header = ['Comment','Designator','Footprint','LCSC Part #','JLCPCB Part Class','Manufacturer','Manufacturer Part','Quantity','Backup LCSC (AVL)'];
+  const lines = [header.map(csvCell).join(',')];
+  OPTIMIZED_BOM.forEach(r => {
+    lines.push([r.comment, r.designator, r.footprint, r.lcsc, r.jlc_class, r.manufacturer, r.mpn, r.qty, r.avl].map(csvCell).join(','));
+  });
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'jlc_smt_bom_optimized.csv';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  showToast('已导出嘉立创 SMT 标准 BOM CSV (' + OPTIMIZED_BOM.length + ' 组料号)');
+}
+function copyLcscList() {
+  const lines = OPTIMIZED_BOM.filter(r => r.lcsc).map(r => r.lcsc + '\t' + r.qty + '\t' + r.designator);
+  const txt = lines.join('\n');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(() => showToast('已复制 ' + lines.length + ' 组 LCSC 采购清单到剪贴板'));
+  } else {
+    const ta = document.createElement('textarea');
+    ta.value = txt;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    showToast('已复制 ' + lines.length + ' 组 LCSC 采购清单到剪贴板');
+  }
 }
 </script>
 </body>

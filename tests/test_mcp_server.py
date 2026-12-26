@@ -28,6 +28,8 @@ class TestMcpServer(unittest.TestCase):
                 "jlc_catalog_search",
                 "jlc_bom_export_csv",
                 "jlc_bom_rollback",
+                "jlc_bom_cross_check",
+                "jlc_bom_export_cpl",
             },
         )
 

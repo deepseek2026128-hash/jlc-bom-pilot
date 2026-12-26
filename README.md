@@ -21,14 +21,16 @@
 
 ### JLC-BOM-Pilot 亮点总览
 - **零第三方重依赖**（纯 Python 3.10+ 标准库），1 秒安装，跨平台即开即用；
-- **实时立创/JLCPCB 库存与阶梯价引擎（`--live-price`）**：内置零依赖 `LivePriceStockClient`（`jlcsearch` + `wmsc.lcsc.com` 双接口并发查询 + **24 小时原子落盘本地缓存** + 断网无缝降级），按 `5/20/100/500` 片真实阶梯价核算成本并自动发现基础库候选；
+- **实时立创/JLCPCB 库存与阶梯价引擎（`--live-price`）+ 批量盈亏平衡优化器（`--strategy auto|min_cost|max_basic`）**：内置零依赖 `LivePriceStockClient`（`jlcsearch` + `wmsc.lcsc.com` 双接口并发查询 + **24 小时原子落盘本地缓存** + 断网无缝降级）；按真实阶梯价逐料号组计算换料费盈亏平衡片数（`breakeven_qty`），在打样阶段自动切基础库降换料费、在大批量投产阶段自动规避基础库单价倒挂（实测 500 片量产自动避免净亏 ¥471.92），同时缺货/停产与 `C99` 伪编号无条件强制修复；
+- **多板 SCH ↔ PCB 一致性交叉审计 + 嘉立创 SMT 坐标（CPL）一键导出（`cross-check` / `export-cpl`）**：原生解析 V3 `PCB` 文档（`*.epcb2` & `*.epru`）与多板 `BOARD → SCH → SCH_PAGE` 映射，自动检出原理图未贴装器件、PCB 孤立器件、同 `Unique ID` 位号漂移与封装失配（在 227 器件 4 子板真实工程 `Tianmengxing.epro2` 中实测精准捕获原理图 `E1` vs PCB `D6` 未同步缺陷！），并直接输出 `mm` 坐标的嘉立创 SMT 标准 `CPL.csv`（与 `BOM.csv` 组成一站式贴片下单包）；
+- **BOM 供应链健康评分（0–100 / A–F）+ 已验证第二供源（AVL）+ 跨封装改板降本建议**：从基础库占比、零风险、库存深度、经 `R01~R10` 验证的 Top-2 第二供源冗余度（AVL）与电气降额 5 个维度给出前后对比评分；当同封装因耐压拦截无法替换时，自动给出下一档焊盘封装改板建议（如 `0603 → 0805` 50V 基础库 `C440198` 额外省 ¥20）；
 - **真实复杂 `.epro2` / `.eprj3` 全格式兼容**：原生支持解包 `.eprj3`（`*.esch2`）与在线版/客户端导出的真实 `.epro2`（`*.epru` + `project2.json`），兼容 `|||` 删除语法、`DELETE_DOC` 删页、`value: null` 继承、电源符号导线图轨压传播，并已在 **4 个真实公开复杂工程（最大 227 颗器件 / 10 图页 / 15.8MB）** 上实测跑通（见 [`docs/real-world-case-study.md`](docs/real-world-case-study.md)）；
 - **物理感知电气安全门禁（`R01~R10`）**：自动从原理图导线网络推断电源轨电压（`VBUS_20V`、`VIN_24V`、`+5V` 等），执行 **1.5× 轨压降额**、**介质等级不降级（C0G > X7R > X5R > Y5V）**、**MLCC DC-Bias 预警**、**电阻热功率 $V^2/R$ 预警**、**二极管子类型与电流/耐压 SOA**、**MOSFET N/P 沟道极性校验**、**LDO 严格引脚族校验**、**电位器/电解电容隔离**、**拦截 `C99` 伪编号**，并在模型选错时触发 **ReAct 自纠循环**；
 - **双通道原生 EDA 深度闭环（实测 `lceda-pro` v4.1.140）**：
   - **离线/文件通道**：确定性 V3 日志解析 + `ticket+1` 增量回写 + 自动快照备份与一键 `rollback` + 官方 `lceda-pro format validate` 差分校验（新增 0 Error）；
   - **在线实时会话通道（`live-optimize`）**：直连当前打开的嘉立创 EDA 桌面客户端，攻克原生 `replace` 对跨厂家符号外框 >5% 容差返回 `REPLACE_REJECTED` 的真实工程痛点，实现**两段式安全替换**（`replace` → 剥离 9 个结构保留键的 `update`），100% 保留 `Unique ID` 与网表，并联动 `eda.sch_Drc.check` 与 `eda.pcb_Document.importChanges` + `pcb_Drc.checkDetailed`；
-- **工程交付一键就绪**：自动生成**深色交互式单文件 HTML 可视化仪表盘**（含 5/20/100/500 片多批量阶梯成本曲线、安全门禁拦截审计、可搜索筛选明细表）+ **嘉立创 SMT 标准分组 BOM CSV**；
-- **全生态宿主兼容 & 10 家全球模型厂商矩阵**：CLI + 标准 **MCP Server（7 个工具，全面支持 `.epro2`/`.eprj3` 与 `live_pricing`）** + 通用 **Agent Skill**（兼容 Antigravity / Claude Code / Cursor / Codex / OpenClaw / Trae / Windsurf）+ `eval/run_matrix.py` 一键同任务评测。
+- **工程交付一键就绪**：自动生成**深色交互式单文件 HTML 可视化仪表盘**（内置零 CDN SVG 多批量成本曲线、供应链健康评分卡、跨封装降本建议卡片、已验证备选 AVL 列、门禁拦截审计、**浏览器一键导出 BOM CSV 与复制 LCSC 采购清单**）+ 嘉立创 SMT 标准 `BOM.csv` + `CPL.csv`；
+- **全生态宿主兼容 & 10 家全球模型厂商矩阵**：CLI + 标准 **MCP Server（9 个工具，全面支持 `.epro2`/`.eprj3`、`live_pricing`、`strategy`、`cross-check` 与 `export-cpl`）** + 通用 **Agent Skill**（兼容 Antigravity / Claude Code / Cursor / Codex / OpenClaw / Trae / Windsurf）+ `eval/run_matrix.py` 一键同任务评测。
 
 ---
 
@@ -73,7 +75,7 @@ pip install -e .
 # 10 秒跑完全部 4 个内置 .eprj3 工程，输出降本与安全门禁拦截总表
 jlc-bom-pilot demo --no-eda-verify
 
-# 一键运行全部 46 项自动化验收测试（含真实 .epro2/.epru + 实时阶梯价缓存 + 安全与边界模糊测试 + ReAct + MCP）
+# 一键运行全部 53 项自动化验收测试（含批量盈亏平衡 + AVL/健康评分 + 多板 SCH-PCB 交叉审计/CPL + 真实 .epro2/.epru + 安全模糊测试 + MCP）
 # Windows PowerShell
 $env:PYTHONPATH="src"; python -m unittest discover -s tests -v
 # macOS / Linux
@@ -93,8 +95,13 @@ jlc-bom-pilot audit examples/case2_typec_pd_power --qty 5
 jlc-bom-pilot optimize examples/case2_typec_pd_power --qty 5 \
   --output-html report_case2.html --export-bom bom_case2_jlc.csv
 
-# 3) 支持直接优化真实 .epro2 压缩包并拉取实时立创库存与阶梯价（带 24h 本地缓存，自动产出 *_optimized.epro2）
-jlc-bom-pilot optimize my_board.epro2 --live-price --apply --output-epro2 my_board_optimized.epro2 --output-html report.html
+# 3) 支持直接优化真实 .epro2 压缩包并拉取实时立创库存与阶梯价（支持 --strategy auto|min_cost|max_basic 与一站式导出 BOM+CPL）
+jlc-bom-pilot optimize my_board.epro2 --qty 500 --strategy auto --live-price --apply \
+  --output-epro2 my_board_optimized.epro2 --output-html report.html --export-bom bom.csv --export-cpl cpl.csv
+
+# 3b) 执行多板 SCH <-> PCB 一致性交叉审计 & 独立导出嘉立创 SMT 坐标文件 CPL CSV
+jlc-bom-pilot cross-check my_board.epro2
+jlc-bom-pilot export-cpl my_board.epro2 --out cpl_jlc.csv --board MainBoard
 
 # 4) 开启实时立创库搜索 + 实时价库 + 安全回写 .eprj3 + 工程策略锁（位号锁/精密网络锁/最低库存/降额倍数）
 jlc-bom-pilot init-policy examples/case1_esp32_iot_node
@@ -134,7 +141,7 @@ python eval/run_matrix.py --config eval/models.openrouter.example.json --only-co
 
 ## 五、 接入主流 AI Agent 宿主（MCP Server & Agent Skill）
 
-### MCP Server（7 个标准化工具，JSON-RPC 2.0 over stdio）
+### MCP Server（9 个标准化工具，JSON-RPC 2.0 over stdio）
 
 ```json
 {
@@ -150,7 +157,7 @@ python eval/run_matrix.py --config eval/models.openrouter.example.json --only-co
 }
 ```
 
-暴露工具：`jlc_bom_inspect`、`jlc_bom_audit`、`jlc_bom_optimize`、`jlc_bom_verify`、`jlc_catalog_search`、`jlc_bom_export_csv`、`jlc_bom_rollback`。
+暴露工具：`jlc_bom_inspect`、`jlc_bom_audit`、`jlc_bom_optimize`、`jlc_bom_verify`、`jlc_catalog_search`、`jlc_bom_export_csv`、`jlc_bom_rollback`、`jlc_bom_cross_check`、`jlc_bom_export_cpl`。
 
 ### Agent Skill
 直接加载 [`skills/jlc-bom-pilot/SKILL.md`](skills/jlc-bom-pilot/SKILL.md) 即可在 Google Antigravity、Claude Code、Cursor、Codex、OpenClaw、Trae、Windsurf 中按规范自动执行。

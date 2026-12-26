@@ -81,3 +81,16 @@
   - 抽取 `optimizer.py` 共享 `_partition_components_by_policy` 消除离线/在线双路径重复代码（净减 41 行）；清理 `reporting.py` 与 `tests/test_phase3_advanced.py` 全部未用导入（AST 静态检查 0 未用导入 / 0 死符号）；
   - 删除历史冗余 `eval/runs/20261225T123644Z/`、`eval/runs/20261225T142204Z/`（9 个过时 Trace 文件，约 235 KB）与已完成使命的 `docs/registration-copy.md`。
 - **验证**：对抗性模糊测试 0 Findings，全量 **46/46 项自动化测试** 100% 通过。
+
+## 2026-12-26 · Phase 9 — 批量盈亏平衡优化、多板 SCH↔PCB 审计与 CPL 导出、AVL 冗余与健康评分（v0.3.0）
+- **批量成本拐点优化器（`--strategy auto|min_cost|max_basic`）**：
+  - 在 `supply_chain/cost_model.py` 实现按阶梯价区间精确求解的 `evaluate_group_economics`，在 `agent/optimizer.py` 实现按唯一原料号组核算的 `_apply_volume_economics_and_strategy`（同步判断同料号是否存在被锁/被拦兄弟位号导致换料费槽位未释放）；
+  - 真实工程 `KyberLinkPCB.epro2` 实测：5 片打样自动切换基础库净省 ¥10.82，500 片量产自动触发 `VOLUME_BREAKEVEN_GUARD`（`breakeven_qty=11`）避免净亏 ¥471.92，同时缺货/停产与 `C99` 伪编号无条件强制修复。
+- **确定性多板 SCH↔PCB 交叉审计 & 嘉立创 SMT 坐标（CPL）导出（`eprj3/pcb.py`）**：
+  - 原生解析 V3 `PCB` 文档（`*.epcb2` & `*.epru`），支持 `BOARD → SCH → SCH_PAGE` 多板作用域解耦、`CANVAS` 原点偏移与 `mil → mm` 换算、`LAYER` 顶底层识别、角度 `[0,360)` 归一化、多部件合并及机械孔过滤；
+  - 实测 4 个真实外部工程：`easyeda-eprj3-format` (12/12)、`Entrylens` (74/74)、`KyberLinkPCB` 双板 (136/136) 100% 同步通过，并在 4 子板 `Tianmengxing.epro2` (227 器件) 中精准捕获原理图 `E1` vs PCB `D6` 真实未同步缺陷。
+- **BOM 供应链健康评分（0–100 / A–F）、已验证 AVL 第二供源、跨封装建议与交互仪表盘升级**：
+  - 新增 5 维度 `compute_health_score`、Top-2 已验证安全备选 `alternate_parts`、下一档 SMD 封装改板降本建议 `cross_package_hints`（Case 2 `C1` 自动提示 `0603 → 0805` 基础库 `C440198`）；
+  - `reporting.py` 升级内联零 CDN SVG 成本曲线、健康分 KPI、跨封装建议卡、AVL 列及防 XSS 转义的浏览器一键导出 BOM CSV / 复制 LCSC 清单；
+  - CLI 新增 `cross-check` / `export-cpl` / `--strategy` / `--export-cpl`，MCP Server 扩展至 **9 个标准工具**。
+- **验证**：新增 `tests/test_v03_volume_avl_pcb.py`（7 项专项测试），全量 **53/53 项自动化测试** 100% 通过，AST 静态审计 0 未用导入 / 0 裸异常，边缘 Fuzz 0 异常。

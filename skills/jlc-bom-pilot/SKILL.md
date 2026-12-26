@@ -26,15 +26,22 @@ description: 面向嘉立创 EDA (.eprj3 & CLI) 与立创供应链的 AI BOM 降
    ```
    向用户汇报当前基础库覆盖率、扩展库独立料号数、SMT 换料费、实时库存与阶梯价（带 24h 本地缓存）、缺货/伪编号风险以及高压电源轨保护点。
 
-3. **预演优化方案（Dry-Run）**
+3. **预演优化方案（Dry-Run，支持批量盈亏平衡策略 `auto`/`min_cost`/`max_basic`）**
    ```bash
-   jlc-bom-pilot optimize <project_path> --qty 5 --provider <vendor> --live --live-price
+   jlc-bom-pilot optimize <project_path> --qty 5 --strategy auto --provider <vendor> --live --live-price
    ```
-   检查逐器件替换方案、确定性电气安全门禁拦截记录以及预计节省金额。
+   检查逐器件替换方案、供应链健康评分（A–F）、已验证备选 AVL、跨封装改板降本建议、确定性电气安全门禁拦截记录以及预计节省金额。
 
-4. **安全回写与闭环验证（Apply + Dual-Gate Verify）**
+4. **SCH ↔ PCB 一致性交叉审计（如工程含 PCB）**
    ```bash
-   jlc-bom-pilot optimize <project_path> --qty 5 --provider <vendor> --live --live-price --apply --output-html bom_report.html --export-bom bom_jlc.csv
+   jlc-bom-pilot cross-check <project_path>
+   ```
+   核查原理图 BOM 与 PCB 贴装位号、封装及多板一致性，防止漏贴或封装失配。
+
+5. **安全回写、一站式导出 SMT 下单包（BOM + CPL + HTML 仪表盘）与闭环验证**
+   ```bash
+   jlc-bom-pilot optimize <project_path> --qty 5 --strategy auto --provider <vendor> --live --live-price --apply \
+     --output-html bom_report.html --export-bom bom_jlc.csv --export-cpl cpl_jlc.csv
    ```
    - 自动创建 `.jlc_bom_pilot_backup/<timestamp>/` 快照；
    - 按 EasyEDA Pro V3 日志 `ticket+1` 规则增量回写，100% 保留 `Unique ID`、位号、坐标与网表；
