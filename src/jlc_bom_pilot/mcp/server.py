@@ -17,6 +17,7 @@ from jlc_bom_pilot.eda.client import EasyEdaCliClient
 from jlc_bom_pilot.eprj3.archive import is_epro2_archive, open_project_workspace, pack_epro2, resolve_project_dir
 from jlc_bom_pilot.eprj3.parser import parse_eprj3_project
 from jlc_bom_pilot.eprj3.patcher import resolve_backup_snapshot, rollback_backup
+from jlc_bom_pilot.eprj3.pcb import cross_check_sch_pcb, export_jlc_smt_cpl_csv
 from jlc_bom_pilot.eprj3.validator import verify_project_after_patch
 from jlc_bom_pilot.models import OptimizationPolicy
 from jlc_bom_pilot.reporting import export_jlc_smt_bom_csv
@@ -56,6 +57,12 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "project_dir": {"type": "string", "description": "Path to .eprj3 directory, .eprj3 file, or .epro2 archive"},
                 "board_qty": {"type": "integer", "default": 5},
+                "strategy": {
+                    "type": "string",
+                    "enum": ["auto", "min_cost", "max_basic"],
+                    "default": "auto",
+                    "description": "Volume-aware strategy: auto/min_cost respects breakeven qty while always rescuing OOS/fake parts; max_basic maximizes Basic Part coverage.",
+                },
                 "provider": {"type": "string", "default": "deterministic"},
                 "model": {"type": "string"},
                 "live_eda": {"type": "boolean", "default": False},
@@ -119,6 +126,31 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["project_dir"],
         },
     },
+    {
+        "name": "jlc_bom_cross_check",
+        "description": "Audit SCH-to-PCB consistency across single-board or multi-board .eprj3 / .epro2 projects (detects unplaced BOM parts, orphan PCB parts, designator drift, and footprint mismatches).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_dir": {"type": "string", "description": "Path to .eprj3 directory, .eprj3 file, or .epro2 archive"}
+            },
+            "required": ["project_dir"],
+        },
+    },
+    {
+        "name": "jlc_bom_export_cpl",
+        "description": "Export a JLCPCB SMT Pick-and-Place CPL CSV (Designator, Mid X, Mid Y, Layer, Rotation in mm) from an .eprj3 or .epro2 project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_dir": {"type": "string"},
+                "output_path": {"type": "string"},
+                "board_filter": {"type": "string", "description": "Optional board or PCB title filter for multi-board archives"},
+                "include_mechanical": {"type": "boolean", "default": False},
+            },
+            "required": ["project_dir", "output_path"],
+        },
+    },
 ]
 
 
@@ -171,6 +203,7 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
                 use_live_eda=bool(arguments.get("live_eda", False)),
                 use_live_pricing=bool(arguments.get("live_pricing", False)),
                 policy=policy,
+                strategy=str(arguments.get("strategy", "auto")),
             )
             res = agent.optimize(
                 work_dir,
@@ -231,6 +264,23 @@ def handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         target = resolve_backup_snapshot(root, arguments.get("backup_id"))
         restored = rollback_backup(root, target)
         return {"ok": True, "backup_used": target.name, "restored_files": restored}
+
+    if name == "jlc_bom_cross_check":
+        with open_project_workspace(arguments["project_dir"]) as (work_dir, _is_epro2, _out_epro2):
+            rep = cross_check_sch_pcb(work_dir)
+        return rep.to_dict()
+
+    if name == "jlc_bom_export_cpl":
+        include_mech = bool(arguments.get("include_mechanical", False))
+        with open_project_workspace(arguments["project_dir"]) as (work_dir, _is_epro2, _out_epro2):
+            bom_comps = None if include_mech else parse_eprj3_project(work_dir).components
+            return export_jlc_smt_cpl_csv(
+                work_dir,
+                arguments["output_path"],
+                bom_components=bom_comps,
+                board_filter=arguments.get("board_filter"),
+                include_mechanical=include_mech,
+            )
 
     raise ValueError(f"Unknown MCP tool: {name}")
 

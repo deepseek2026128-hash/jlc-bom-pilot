@@ -11,7 +11,9 @@ Implements the full closed loop:
 
 from __future__ import annotations
 
+from collections import defaultdict
 import copy
+import math
 import time
 from pathlib import Path
 from typing import Any
@@ -41,6 +43,8 @@ from jlc_bom_pilot.supply_chain.catalog import PartCatalog
 from jlc_bom_pilot.supply_chain.cost_model import (
     DEFAULT_EXTENDED_FEEDER_FEE_CNY,
     compute_cost_breakdown,
+    compute_health_score,
+    evaluate_group_economics,
     find_consolidation_groups,
     is_basic_class,
 )
@@ -48,7 +52,37 @@ from jlc_bom_pilot.supply_chain.electrical_rules import (
     check_electrical_compatibility,
     is_fake_or_invalid_lcsc,
     normalize_package,
+    parse_capacitance_farads,
+    parse_resistance_ohms,
 )
+
+VALID_STRATEGIES = {"auto", "min_cost", "max_basic"}
+_NEXT_SMD_PACKAGES: dict[str, tuple[str, ...]] = {
+    "0201": ("0402",),
+    "0402": ("0603",),
+    "0603": ("0805",),
+    "0805": ("1206",),
+}
+
+
+def _backfill_component_specs(comp: BomComponent, cur_part: CatalogPart | None) -> BomComponent:
+    """Return an ephemeral copy of `comp` backfilled with live-enriched catalog specs for safety checks."""
+    if cur_part is None:
+        return comp
+    eval_comp = copy.copy(comp)
+    if not eval_comp.voltage_rating and cur_part.voltage_rating:
+        eval_comp.voltage_rating = cur_part.voltage_rating
+    if not eval_comp.dielectric and cur_part.dielectric:
+        eval_comp.dielectric = cur_part.dielectric
+    if not eval_comp.tolerance and cur_part.tolerance:
+        eval_comp.tolerance = cur_part.tolerance
+    if not eval_comp.power_rating and cur_part.power_rating:
+        eval_comp.power_rating = cur_part.power_rating
+    if not eval_comp.output_current and cur_part.output_current:
+        eval_comp.output_current = cur_part.output_current
+    if not eval_comp.description and cur_part.description:
+        eval_comp.description = cur_part.description
+    return eval_comp
 
 
 def _needs_optimization(comp: BomComponent, cat_part: CatalogPart | None, redundant_designators: set[str]) -> bool:
@@ -176,7 +210,10 @@ class BomOptimizationAgent:
         feeder_fee_cny: float = DEFAULT_EXTENDED_FEEDER_FEE_CNY,
         max_react_retries: int = 2,
         policy: OptimizationPolicy | None = None,
+        strategy: str = "auto",
     ) -> None:
+        if strategy not in VALID_STRATEGIES:
+            raise ValueError(f"strategy must be one of {sorted(VALID_STRATEGIES)}, got {strategy!r}")
         self.eda_client = EasyEdaCliClient()
         self.catalog = PartCatalog(
             eda_client=self.eda_client,
@@ -195,6 +232,7 @@ class BomOptimizationAgent:
         self.policy = policy or OptimizationPolicy(feeder_fee_cny=feeder_fee_cny)
         self.feeder_fee_cny = self.policy.feeder_fee_cny
         self.max_react_retries = max_react_retries
+        self.strategy = strategy
 
     def _effective_mode(self) -> str:
         if self.use_live_eda and self.use_live_pricing:
@@ -296,6 +334,12 @@ class BomOptimizationAgent:
             board_qty=board_qty,
             feeder_fee_per_extended_cny=self.feeder_fee_cny,
         )
+        health = compute_health_score(
+            parsed.components,
+            self.catalog.parts_by_lcsc,
+            proposals=None,
+            rail_derating_factor=self.policy.rail_derating_factor,
+        )
         risks = _detect_risks(parsed.components, self.catalog)
         consolidations = find_consolidation_groups(parsed.components)
         return {
@@ -303,6 +347,7 @@ class BomOptimizationAgent:
             "project_name": parsed.project_name,
             "catalog_enrichment": enrich_info,
             "cost": cost.to_dict(),
+            "health_score": health.to_dict(),
             "risks": risks,
             "consolidation_opportunities": consolidations,
             "components": [c.to_dict() for c in parsed.components],
@@ -314,8 +359,12 @@ class BomOptimizationAgent:
         board_qty: int = 5,
         apply: bool = False,
         verify_with_eda: bool = True,
+        strategy: str | None = None,
     ) -> OptimizationResult:
         """Run full audit -> candidate search -> LLM/rule reasoning -> safety gate -> optional apply & verify."""
+        eff_strategy = strategy or self.strategy
+        if eff_strategy not in VALID_STRATEGIES:
+            raise ValueError(f"strategy must be one of {sorted(VALID_STRATEGIES)}, got {eff_strategy!r}")
         t0 = time.perf_counter()
         trace: list[dict[str, Any]] = []
 
@@ -339,6 +388,12 @@ class BomOptimizationAgent:
             board_qty=board_qty,
             feeder_fee_per_extended_cny=self.feeder_fee_cny,
         )
+        health_before = compute_health_score(
+            parsed.components,
+            self.catalog.parts_by_lcsc,
+            proposals=None,
+            rail_derating_factor=self.policy.rail_derating_factor,
+        )
         risks = _detect_risks(parsed.components, self.catalog)
         consolidations = find_consolidation_groups(parsed.components)
         redundant_designators = {d for g in consolidations for d in g["designators"]}
@@ -357,15 +412,32 @@ class BomOptimizationAgent:
             trace=trace,
         )
         proposals.extend(planned)
+
+        # Step 4b: Volume-aware group breakeven economics + verified AVL backups + cross-package hints
+        self._apply_volume_economics_and_strategy(
+            components=parsed.components,
+            proposals=proposals,
+            board_qty=board_qty,
+            strategy=eff_strategy,
+            trace=trace,
+        )
+        self._attach_avl_backups_for_kept(parsed.components, proposals)
+        cross_package_hints = self._find_cross_package_hints(parsed.components, proposals)
         proposals.sort(key=lambda p: p.designator)
 
-        # Compute projected post-optimization costs
+        # Compute projected post-optimization costs & health score
         post_components = _simulate_post_components(parsed.components, proposals)
         cost_after = compute_cost_breakdown(
             post_components,
             self.catalog.parts_by_lcsc,
             board_qty=board_qty,
             feeder_fee_per_extended_cny=self.feeder_fee_cny,
+        )
+        health_after = compute_health_score(
+            post_components,
+            self.catalog.parts_by_lcsc,
+            proposals=proposals,
+            rail_derating_factor=self.policy.rail_derating_factor,
         )
 
         verification = None
@@ -417,6 +489,10 @@ class BomOptimizationAgent:
             savings_cny=round(cost_before.total_estimated_cny - cost_after.total_estimated_cny, 2),
             feeder_fee_saved_cny=round(cost_before.smt_feeder_fee_cny - cost_after.smt_feeder_fee_cny, 2),
             basic_coverage_delta_pct=round(cost_after.basic_coverage_pct - cost_before.basic_coverage_pct, 2),
+            strategy=eff_strategy,
+            health_before=health_before,
+            health_after=health_after,
+            cross_package_hints=cross_package_hints,
             proposals=proposals,
             risks_detected=risks,
             verification=verification,
@@ -431,8 +507,12 @@ class BomOptimizationAgent:
         board_qty: int = 5,
         apply: bool = False,
         sync_pcb: bool = False,
+        strategy: str | None = None,
     ) -> OptimizationResult:
         """Run full BOM optimization directly against a live open EasyEDA Pro GUI session."""
+        eff_strategy = strategy or self.strategy
+        if eff_strategy not in VALID_STRATEGIES:
+            raise ValueError(f"strategy must be one of {sorted(VALID_STRATEGIES)}, got {eff_strategy!r}")
         t0 = time.perf_counter()
         trace: list[dict[str, Any]] = []
         sid = session_id or self.eda_client.find_alive_user_session()
@@ -513,6 +593,12 @@ class BomOptimizationAgent:
         cost_before = compute_cost_breakdown(
             components, self.catalog.parts_by_lcsc, board_qty=board_qty, feeder_fee_per_extended_cny=self.feeder_fee_cny
         )
+        health_before = compute_health_score(
+            components,
+            self.catalog.parts_by_lcsc,
+            proposals=None,
+            rail_derating_factor=self.policy.rail_derating_factor,
+        )
         risks = _detect_risks(components, self.catalog)
         consolidations = find_consolidation_groups(components)
         redundant_designators = {d for g in consolidations for d in g["designators"]}
@@ -524,11 +610,26 @@ class BomOptimizationAgent:
         proposals.extend(
             self._plan_with_safety_gate(parsed_live, board_qty, eval_items, redundant_designators, trace)
         )
+        self._apply_volume_economics_and_strategy(
+            components=components,
+            proposals=proposals,
+            board_qty=board_qty,
+            strategy=eff_strategy,
+            trace=trace,
+        )
+        self._attach_avl_backups_for_kept(components, proposals)
+        cross_package_hints = self._find_cross_package_hints(components, proposals)
         proposals.sort(key=lambda p: p.designator)
 
         post_components = _simulate_post_components(components, proposals)
         cost_after = compute_cost_breakdown(
             post_components, self.catalog.parts_by_lcsc, board_qty=board_qty, feeder_fee_per_extended_cny=self.feeder_fee_cny
+        )
+        health_after = compute_health_score(
+            post_components,
+            self.catalog.parts_by_lcsc,
+            proposals=proposals,
+            rail_derating_factor=self.policy.rail_derating_factor,
         )
 
         verification = None
@@ -618,6 +719,10 @@ class BomOptimizationAgent:
             savings_cny=round(cost_before.total_estimated_cny - cost_after.total_estimated_cny, 2),
             feeder_fee_saved_cny=round(cost_before.smt_feeder_fee_cny - cost_after.smt_feeder_fee_cny, 2),
             basic_coverage_delta_pct=round(cost_after.basic_coverage_pct - cost_before.basic_coverage_pct, 2),
+            strategy=eff_strategy,
+            health_before=health_before,
+            health_after=health_after,
+            cross_package_hints=cross_package_hints,
             proposals=proposals,
             risks_detected=risks,
             verification=verification,
@@ -707,23 +812,7 @@ class BomOptimizationAgent:
             orig_pkg = normalize_package(comp.package or comp.footprint_name)
 
             # Evaluate all candidates deterministically for safety audit trail & fallback.
-            # Backfill any missing electrical spec fields on an ephemeral copy of `comp` from
-            # the live-enriched catalog entry of `comp.lcsc_part` so safety checks never miss specs.
-            eval_comp = comp
-            if cur_part is not None:
-                eval_comp = copy.copy(comp)
-                if not eval_comp.voltage_rating and cur_part.voltage_rating:
-                    eval_comp.voltage_rating = cur_part.voltage_rating
-                if not eval_comp.dielectric and cur_part.dielectric:
-                    eval_comp.dielectric = cur_part.dielectric
-                if not eval_comp.tolerance and cur_part.tolerance:
-                    eval_comp.tolerance = cur_part.tolerance
-                if not eval_comp.power_rating and cur_part.power_rating:
-                    eval_comp.power_rating = cur_part.power_rating
-                if not eval_comp.output_current and cur_part.output_current:
-                    eval_comp.output_current = cur_part.output_current
-                if not eval_comp.description and cur_part.description:
-                    eval_comp.description = cur_part.description
+            eval_comp = _backfill_component_specs(comp, cur_part)
 
             rejected_log: list[dict[str, Any]] = []
             safe_candidates: list[tuple[CatalogPart, SafetyCheckResult]] = []
@@ -745,6 +834,19 @@ class BomOptimizationAgent:
                             "hard_failures": chk.hard_failures,
                         }
                     )
+
+            def _select_alternates(exclude_lcsc: str = "") -> list[CatalogPart]:
+                ex = (exclude_lcsc or "").strip().upper()
+                alts: list[CatalogPart] = []
+                seen_codes: set[str] = {ex} if ex else set()
+                for sc, _chk in safe_candidates:
+                    code = sc.lcsc_part.upper()
+                    if code not in seen_codes:
+                        seen_codes.add(code)
+                        alts.append(sc)
+                        if len(alts) >= 2:
+                            break
+                return alts
 
             if use_llm and comp.designator in llm_decisions_by_des:
                 dec = llm_decisions_by_des[comp.designator]
@@ -781,6 +883,7 @@ class BomOptimizationAgent:
                                     original_package=orig_pkg,
                                     original_value=comp.value,
                                     target_part=cand,
+                                    alternate_parts=_select_alternates(cand.lcsc_part),
                                     reason=reason or f"经电气安全门禁校验通过，替换为 {cand.lcsc_part} ({cand.jlc_part_class})。",
                                     safety=safety,
                                     rejected_candidates=rejected_log,
@@ -856,6 +959,7 @@ class BomOptimizationAgent:
                             original_package=orig_pkg,
                             original_value=comp.value,
                             target_part=None,
+                            alternate_parts=_select_alternates(comp.lcsc_part),
                             reason=reason or self._default_keep_reason(comp, rejected_log),
                             safety=SafetyCheckResult(passed=True, checked_rules=["SAFE_KEEP"]),
                             rejected_candidates=rejected_log,
@@ -885,6 +989,7 @@ class BomOptimizationAgent:
                         original_package=orig_pkg,
                         original_value=comp.value,
                         target_part=cand,
+                        alternate_parts=_select_alternates(cand.lcsc_part),
                         reason=reason,
                         safety=safety,
                         rejected_candidates=rejected_log,
@@ -908,6 +1013,7 @@ class BomOptimizationAgent:
                         original_package=orig_pkg,
                         original_value=comp.value,
                         target_part=None,
+                        alternate_parts=_select_alternates(comp.lcsc_part),
                         reason=self._default_keep_reason(comp, rejected_log),
                         safety=SafetyCheckResult(passed=True, checked_rules=["SAFE_KEEP_NO_VALID_SWAP"]),
                         rejected_candidates=rejected_log,
@@ -917,6 +1023,237 @@ class BomOptimizationAgent:
                 )
 
         return results
+
+    def _apply_volume_economics_and_strategy(
+        self,
+        components: list[BomComponent],
+        proposals: list[ReplacementProposal],
+        board_qty: int,
+        strategy: str,
+        trace: list[dict[str, Any]],
+    ) -> None:
+        """Apply group-level volume breakeven accounting and cost-optimal strategy guard.
+
+        - Fake/unlinked/out-of-stock parts are ALWAYS rescued regardless of strategy or volume.
+        - Healthy Extended parts are evaluated per unique original LCSC group (accounting for
+          whether all instances of that Extended LCSC leave the board so the feeder slot is truly
+          eliminated, plus tiered volume unit pricing).
+        - Under `auto` / `min_cost`, swaps whose net cost at `board_qty` is unfavorable are kept
+          and annotated with exact `breakeven_qty` while preserving the verified Basic part in
+          `alternate_parts`. Under `max_basic`, Basic upgrades proceed unconditionally.
+        """
+        total_occ_by_lcsc: dict[str, int] = defaultdict(int)
+        for c in components:
+            code = (c.lcsc_part or "").strip().upper()
+            if code:
+                total_occ_by_lcsc[code] += 1
+
+        swappable_by_orig: dict[str, list[ReplacementProposal]] = defaultdict(list)
+        for p in proposals:
+            if p.action in {"replace", "consolidate"} and p.target_part is not None and p.safety.passed:
+                orig_code = (p.original_lcsc or "").strip().upper()
+                group_key = orig_code if orig_code else f"UNLINKED:{p.doc_uuid}:{p.primitive_id}"
+                swappable_by_orig[group_key].append(p)
+
+        for group_key, group_props in swappable_by_orig.items():
+            orig_code = "" if group_key.startswith("UNLINKED:") else group_key
+            cur_part = self.catalog.get(orig_code) if orig_code else None
+            orig_class = cur_part.jlc_part_class if cur_part else group_props[0].original_class
+            orig_is_basic = is_basic_class(orig_class)
+            orig_broken = (
+                not orig_code
+                or is_fake_or_invalid_lcsc(orig_code)
+                or (cur_part is not None and (cur_part.stock <= 0 or cur_part.status in {"out_of_stock", "obsolete"}))
+            )
+
+            # Feeder slot is only truly eliminated if ALL board occurrences of `orig_code` swap away
+            # to Basic target(s) (or consolidate into a Basic/already-present part).
+            eliminates_feeder = (
+                (not orig_is_basic)
+                and (not orig_code or len(group_props) >= total_occ_by_lcsc.get(orig_code, len(group_props)))
+                and all(p.target_part is not None and is_basic_class(p.target_part.jlc_part_class) for p in group_props)
+            )
+            eff_feeder = self.feeder_fee_cny if eliminates_feeder else 0.0
+            rep_target = group_props[0].target_part
+            if rep_target is None:
+                continue
+
+            econ = evaluate_group_economics(
+                group_count_per_board=len(group_props),
+                orig_part=cur_part,
+                cand_part=rep_target,
+                board_qty=board_qty,
+                feeder_fee_cny=eff_feeder,
+                orig_is_basic=orig_is_basic,
+            )
+
+            for p in group_props:
+                p.breakeven_qty = econ["breakeven_qty"]
+                p.net_savings_at_qty_cny = econ["net_savings_cny"]
+
+            # Healthy non-broken parts: enforce volume-aware net-cost guard under auto/min_cost
+            if (not orig_broken) and strategy in {"auto", "min_cost"} and econ["net_savings_cny"] < 0.0:
+                be = econ["breakeven_qty"]
+                be_text = f"{be} 片" if be is not None else "1 片（原扩展库仍被同料号锁定/拦截位号占用，未释放换料费槽位）"
+                delta = econ["unit_cost_delta_cny"]
+                net = econ["net_savings_cny"]
+                trace.append(
+                    {
+                        "step": "volume_breakeven_guard",
+                        "strategy": strategy,
+                        "original_lcsc": orig_code,
+                        "candidate_lcsc": rep_target.lcsc_part,
+                        "designators": [p.designator for p in group_props],
+                        "board_qty": board_qty,
+                        "breakeven_qty": be,
+                        "net_savings_cny": net,
+                    }
+                )
+                for p in group_props:
+                    prev_target = p.target_part
+                    if prev_target is not None:
+                        existing_codes = {a.lcsc_part.upper() for a in p.alternate_parts}
+                        if prev_target.lcsc_part.upper() not in existing_codes:
+                            p.alternate_parts = [prev_target, *p.alternate_parts][:2]
+                    p.action = "keep"
+                    p.target_part = None
+                    p.safety = SafetyCheckResult(
+                        passed=True,
+                        checked_rules=[*p.safety.checked_rules, "VOLUME_BREAKEVEN_GUARD"],
+                    )
+                    p.reason = (
+                        f"批量成本拐点保护（strategy={strategy}）：当前下单 {board_qty} 片超过换料费盈亏平衡点"
+                        f"（{be_text}），切换至基础库 {rep_target.lcsc_part} 将净增成本 ¥{abs(net):.2f}"
+                        f"（物料单价差 ¥{delta:+.2f}，换料费节省 ¥{eff_feeder:.0f}）；已保留原扩展库 {orig_code}"
+                        f" 并将 {rep_target.lcsc_part} 记入验证备选 AVL（强制优先基础库可用 --strategy max_basic）。"
+                    )
+
+    def _attach_avl_backups_for_kept(
+        self,
+        components: list[BomComponent],
+        proposals: list[ReplacementProposal],
+    ) -> None:
+        """Populate verified R01-R10 second-source AVL backups for already-Basic kept parts (local-only)."""
+        comp_by_doc_prim: dict[tuple[str, str], BomComponent] = {
+            (c.doc_uuid, c.primitive_id): c for c in components
+        }
+        comp_by_prim: dict[str, BomComponent] = {c.primitive_id: c for c in components}
+
+        for p in proposals:
+            if p.alternate_parts:
+                continue
+            comp = comp_by_doc_prim.get((p.doc_uuid, p.primitive_id)) or comp_by_prim.get(p.primitive_id)
+            if comp is None or comp.component_category not in {"resistor", "capacitor", "ldo", "diode", "mosfet", "led"}:
+                continue
+            cur_part = self.catalog.get(comp.lcsc_part)
+            eval_comp = _backfill_component_specs(comp, cur_part)
+            exclude = (p.target_part.lcsc_part if p.target_part else comp.lcsc_part).strip().upper()
+            alts: list[CatalogPart] = []
+            seen: set[str] = {exclude} if exclude else set()
+            for cand in self.catalog.find_candidates(comp, max_results=6):
+                code = cand.lcsc_part.upper()
+                if code in seen:
+                    continue
+                chk = check_electrical_compatibility(
+                    eval_comp,
+                    cand,
+                    rail_derating_factor=self.policy.rail_derating_factor,
+                    min_stock=self.policy.min_stock,
+                )
+                if chk.passed:
+                    seen.add(code)
+                    alts.append(cand)
+                    if len(alts) >= 2:
+                        break
+            if alts:
+                p.alternate_parts = alts
+
+    def _find_cross_package_hints(
+        self,
+        components: list[BomComponent],
+        proposals: list[ReplacementProposal],
+    ) -> list[dict[str, Any]]:
+        """Suggest next-step larger SMD Basic Part alternatives when same-package swaps were safety-blocked."""
+        comp_by_doc_prim: dict[tuple[str, str], BomComponent] = {
+            (c.doc_uuid, c.primitive_id): c for c in components
+        }
+        comp_by_prim: dict[str, BomComponent] = {c.primitive_id: c for c in components}
+
+        grouped_hints: dict[tuple[str, str], dict[str, Any]] = {}
+        for p in proposals:
+            if p.action != "keep" or is_basic_class(p.original_class) or not p.rejected_candidates:
+                continue
+            comp = comp_by_doc_prim.get((p.doc_uuid, p.primitive_id)) or comp_by_prim.get(p.primitive_id)
+            if comp is None or comp.component_category not in {"capacitor", "resistor"}:
+                continue
+            orig_pkg = normalize_package(comp.package or comp.footprint_name)
+            next_pkgs = _NEXT_SMD_PACKAGES.get(orig_pkg)
+            if not next_pkgs:
+                continue
+
+            cur_part = self.catalog.get(comp.lcsc_part)
+            eval_comp = _backfill_component_specs(comp, cur_part)
+
+            best_cand: CatalogPart | None = None
+            for cand in self.catalog.parts_by_lcsc.values():
+                if cand.category != comp.component_category or not is_basic_class(cand.jlc_part_class):
+                    continue
+                cand_pkg = normalize_package(cand.package or cand.footprint_name)
+                if cand_pkg not in next_pkgs:
+                    continue
+                if comp.component_category == "capacitor":
+                    c1 = parse_capacitance_farads(eval_comp.value or eval_comp.description)
+                    c2 = parse_capacitance_farads(cand.value or cand.description)
+                    if c1 is None or c2 is None or not math.isclose(c1, c2, rel_tol=1e-3):
+                        continue
+                else:
+                    r1 = parse_resistance_ohms(eval_comp.value or eval_comp.description)
+                    r2 = parse_resistance_ohms(cand.value or cand.description)
+                    if r1 is None or r2 is None or not math.isclose(r1, r2, rel_tol=1e-3):
+                        continue
+                # Temporarily align package to verify all electrical rules (voltage, derating, dielectric, stock)
+                probe_comp = copy.copy(eval_comp)
+                probe_comp.package = cand_pkg
+                probe_comp.footprint_name = cand_pkg
+                chk = check_electrical_compatibility(
+                    probe_comp,
+                    cand,
+                    rail_derating_factor=self.policy.rail_derating_factor,
+                    min_stock=self.policy.min_stock,
+                )
+                if chk.passed:
+                    if best_cand is None or cand.unit_price_cny < best_cand.unit_price_cny:
+                        best_cand = cand
+
+            if best_cand is not None:
+                key = ((comp.lcsc_part or "").upper(), best_cand.lcsc_part.upper())
+                if key not in grouped_hints:
+                    sug_pkg = normalize_package(best_cand.package or best_cand.footprint_name)
+                    grouped_hints[key] = {
+                        "designators": [comp.designator],
+                        "original_lcsc": comp.lcsc_part,
+                        "original_package": orig_pkg,
+                        "value": comp.value,
+                        "inferred_rail_voltage": comp.inferred_rail_voltage,
+                        "suggested_lcsc": best_cand.lcsc_part,
+                        "suggested_package": sug_pkg,
+                        "suggested_mpn": best_cand.manufacturer_part or best_cand.display_title,
+                        "suggested_voltage": best_cand.voltage_rating,
+                        "suggested_dielectric": best_cand.dielectric,
+                        "suggested_stock": best_cand.stock,
+                        "estimated_feeder_saved_cny": round(self.feeder_fee_cny, 2),
+                        "note": (
+                            f"若 PCB 布局空间允许将焊盘从 {orig_pkg} 调整为 {sug_pkg}，"
+                            f"可安全切换至基础库 {best_cand.lcsc_part}（{best_cand.voltage_rating or ''} "
+                            f"{best_cand.dielectric or ''}，库存 {best_cand.stock:,}），"
+                            f"预计额外节省 SMT 换料费 ¥{self.feeder_fee_cny:g}。"
+                        ).replace("  ", " "),
+                    }
+                else:
+                    if comp.designator not in grouped_hints[key]["designators"]:
+                        grouped_hints[key]["designators"].append(comp.designator)
+
+        return list(grouped_hints.values())
 
     @staticmethod
     def _pick_best_safe_candidate(
@@ -998,7 +1335,7 @@ def render_markdown_report(result: OptimizationResult) -> str:
         f"# JLC-BOM-Pilot 供应链优化报告",
         "",
         f"- **工程目录**：`{result.project_dir}`",
-        f"- **运行模式**：`{result.mode}` | **推理引擎**：`{result.provider}` (`{result.model}`)",
+        f"- **运行模式**：`{result.mode}` | **优化策略**：`{result.strategy}` | **推理引擎**：`{result.provider}` (`{result.model}`)",
         f"- **价格/库存数据源**：{pricing_note}",
         f"- **工程回写状态**：`{'已安全回写并通过校验' if result.applied else '预演模式 (Dry-Run) / 未写入'}`",
         f"- **总耗时**：`{result.duration_ms} ms`",
@@ -1016,22 +1353,41 @@ def render_markdown_report(result: OptimizationResult) -> str:
         f"| SMT 扩展库换料费（¥{b.feeder_fee_per_extended_cny:g}/种） | ¥{b.smt_feeder_fee_cny:.2f} | ¥{a.smt_feeder_fee_cny:.2f} | **-¥{result.feeder_fee_saved_cny:.2f}** |",
         f"| 估算物料总价（{b.board_qty}片） | ¥{b.component_cost_cny:.2f} | ¥{a.component_cost_cny:.2f} | {a.component_cost_cny - b.component_cost_cny:+.2f} |",
         f"| **综合估算成本（含换料费）** | **¥{b.total_estimated_cny:.2f}** | **¥{a.total_estimated_cny:.2f}** | **省 ¥{result.savings_cny:.2f}** |",
-        "",
-        "## 二、 逐器件优化方案与电气安全门禁审计",
-        "",
-        "| 位号 | 动作 | 原料号 | 目标料号 | 封装 | 门禁 | 工程理由与拦截记录 |",
-        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
+    if result.health_before is not None and result.health_after is not None:
+        hb, ha = result.health_before, result.health_after
+        lines.append(
+            f"| **BOM 供应链健康评分（0-100）** | **{hb.score:.1f} ({hb.grade})** | **{ha.score:.1f} ({ha.grade})** | **{ha.score - hb.score:+.1f}** |"
+        )
+    lines.extend(
+        [
+            "",
+            "## 二、 逐器件优化方案与电气安全门禁审计",
+            "",
+            "| 位号 | 动作 | 原料号 | 目标料号 | 已验证备选 AVL | 封装 | 门禁 | 工程理由与拦截记录 |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        ]
+    )
     def _md_cell(text: str) -> str:
         return (text or "").replace("|", "\\|").replace("\r\n", " ").replace("\n", " ")
 
     for p in result.proposals:
         tgt = f"`{p.target_part.lcsc_part}` ({_md_cell(p.target_part.jlc_part_class)})" if p.target_part else "—"
+        avl = ", ".join(f"`{ap.lcsc_part}`" for ap in p.alternate_parts[:2]) if p.alternate_parts else "—"
         gate = "PASS" if p.safety.passed else "BLOCKED"
         lines.append(
             f"| `{_md_cell(p.designator)}` | `{p.action}` | `{_md_cell(p.original_lcsc)}` | {tgt} | "
-            f"{_md_cell(p.original_package)} | {gate} | {_md_cell(p.reason)} |"
+            f"{avl} | {_md_cell(p.original_package)} | {gate} | {_md_cell(p.reason)} |"
         )
+
+    if result.cross_package_hints:
+        lines.extend(["", "## 跨封装改板降本建议（仅提示，不自动改焊盘）", ""])
+        for h in result.cross_package_hints:
+            des_str = ", ".join(h.get("designators", []))
+            lines.append(
+                f"- **`{des_str}`** (`{h['original_lcsc']}` {h['original_package']} → `{h['suggested_lcsc']}` {h['suggested_package']}): "
+                f"{_md_cell(h.get('note', ''))}"
+            )
 
     if result.verification is not None:
         lines.extend(["", "## 三、 回写后双重门禁验证", ""])

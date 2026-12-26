@@ -14,6 +14,7 @@ from jlc_bom_pilot.eda.client import EasyEdaCliClient
 from jlc_bom_pilot.eprj3.archive import is_epro2_archive, open_project_workspace, pack_epro2, resolve_project_dir
 from jlc_bom_pilot.eprj3.parser import parse_eprj3_project
 from jlc_bom_pilot.eprj3.patcher import resolve_backup_snapshot, rollback_backup
+from jlc_bom_pilot.eprj3.pcb import cross_check_sch_pcb, export_jlc_smt_cpl_csv
 from jlc_bom_pilot.eprj3.validator import verify_project_after_patch
 from jlc_bom_pilot.llm.providers import list_configured_providers
 from jlc_bom_pilot.mcp.server import serve_stdio
@@ -98,6 +99,9 @@ def cmd_audit(args: argparse.Namespace) -> int:
     print(f"扩展库独立料号: {c['unique_extended_count']} 种 | SMT 换料费: ¥{c['smt_feeder_fee_cny']:.2f}")
     print(f"缺货/停产: {c['out_of_stock_count']} | 伪编号/无效编号: {c['unknown_or_fake_count']}")
     print(f"综合估算成本: ¥{c['total_estimated_cny']:.2f}")
+    hs = report.get("health_score")
+    if hs:
+        print(f"供应链健康评分: {hs['score']:.1f}/100 (Grade {hs['grade']})")
     if report["risks"]:
         print("\n检出风险：")
         for r in report["risks"]:
@@ -145,6 +149,7 @@ def cmd_optimize(args: argparse.Namespace) -> int:
             use_live_eda=args.live,
             use_live_pricing=args.live_price,
             policy=policy,
+            strategy=args.strategy,
         )
         res = agent.optimize(
             work_dir,
@@ -163,6 +168,14 @@ def cmd_optimize(args: argparse.Namespace) -> int:
         )
         if args.export_bom:
             export_jlc_smt_bom_csv(post_components, args.export_bom)
+        cpl_info: dict[str, object] | None = None
+        if args.export_cpl:
+            cpl_info = export_jlc_smt_cpl_csv(
+                work_dir,
+                args.export_cpl,
+                bom_components=post_components,
+                board_filter=args.board,
+            )
 
     md = render_markdown_report(res)
     if args.output_report:
@@ -174,6 +187,8 @@ def cmd_optimize(args: argparse.Namespace) -> int:
         payload["volume_cost_curve"] = volume_curve
         if packed_path is not None:
             payload["output_epro2"] = str(packed_path)
+        if cpl_info is not None:
+            payload["exported_cpl"] = cpl_info
         _print_json(payload)
     else:
         print(md)
@@ -183,6 +198,8 @@ def cmd_optimize(args: argparse.Namespace) -> int:
             print(f"[HTML 可视化报告已生成] {Path(args.output_html).resolve()}")
         if args.export_bom:
             print(f"[嘉立创 SMT 标准 BOM CSV 已导出] {Path(args.export_bom).resolve()}")
+        if cpl_info is not None:
+            print(f"[嘉立创 SMT 坐标 CPL CSV 已导出] {cpl_info['output_path']} ({cpl_info['placement_count']} 器件)")
 
     if args.apply and res.verification and not res.verification.passed:
         return 2
@@ -204,6 +221,7 @@ def cmd_live_optimize(args: argparse.Namespace) -> int:
         use_live_eda=True,
         use_live_pricing=args.live_price,
         policy=policy,
+        strategy=args.strategy,
     )
     res = agent.optimize_live_session(
         session_id=args.session,
@@ -229,6 +247,53 @@ def cmd_export_bom(args: argparse.Namespace) -> int:
     with open_project_workspace(args.project_dir) as (work_dir, _is_epro2, _out_epro2):
         parsed = parse_eprj3_project(work_dir)
     info = export_jlc_smt_bom_csv(parsed.components, args.out)
+    _print_json(info)
+    return 0
+
+
+def cmd_cross_check(args: argparse.Namespace) -> int:
+    with open_project_workspace(args.project_dir) as (work_dir, _is_epro2, _out_epro2):
+        rep = cross_check_sch_pcb(work_dir)
+    if args.json:
+        _print_json(rep.to_dict())
+        return 0 if rep.sync_passed else 1
+    status = "PASS" if rep.sync_passed else "MISMATCH"
+    print(f"=== SCH <-> PCB 一致性交叉审计：{rep.project_name} [{status}] ===")
+    print(
+        f"PCB 文档: {rep.pcb_count} | 原理图 BOM 物理器件: {rep.schematic_bom_count} | "
+        f"PCB 电气贴装: {rep.pcb_placement_count} (机械/测试点 {rep.pcb_mechanical_count}) | 匹配: {rep.matched_count}"
+    )
+    for w in rep.warnings:
+        print(f"  [WARN] {w}")
+    if rep.missing_on_pcb:
+        print(f"\n原理图存在但 PCB 未贴装 ({len(rep.missing_on_pcb)}):")
+        for m in rep.missing_on_pcb:
+            print(f"  - {m['designator']} ({m['value']} / {m['package']}) board={m['board_title'] or '-'}")
+    if rep.orphan_on_pcb:
+        print(f"\nPCB 存在但原理图 BOM 缺失 ({len(rep.orphan_on_pcb)}):")
+        for o in rep.orphan_on_pcb:
+            print(f"  - {o['designator']} ({o['footprint']} @ {o['layer']}) board={o['board_title'] or '-'}")
+    if rep.designator_mismatches:
+        print(f"\n同 Unique ID 位号漂移 ({len(rep.designator_mismatches)}):")
+        for d in rep.designator_mismatches:
+            print(f"  - SCH {d['schematic_designator']} != PCB {d['pcb_designator']} (uid={d['unique_id']})")
+    if rep.footprint_mismatches:
+        print(f"\n原理图封装与 PCB 实装封装不一致 ({len(rep.footprint_mismatches)}):")
+        for fm in rep.footprint_mismatches:
+            print(f"  - {fm['designator']}: SCH {fm['schematic_package']} != PCB {fm['pcb_footprint']} ({fm['pcb_normalized_package']})")
+    return 0 if rep.sync_passed else 1
+
+
+def cmd_export_cpl(args: argparse.Namespace) -> int:
+    with open_project_workspace(args.project_dir) as (work_dir, _is_epro2, _out_epro2):
+        bom_comps = None if args.include_mechanical else parse_eprj3_project(work_dir).components
+        info = export_jlc_smt_cpl_csv(
+            work_dir,
+            args.out,
+            bom_components=bom_comps,
+            board_filter=args.board,
+            include_mechanical=args.include_mechanical,
+        )
     _print_json(info)
     return 0
 
@@ -322,6 +387,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
                 model=args.model,
                 use_live_eda=args.live,
                 use_live_pricing=args.live_price,
+                strategy=args.strategy,
             )
             res = agent.optimize(work_dir, board_qty=args.qty, apply=True, verify_with_eda=not args.no_eda_verify)
             blocked = sum(len(p.rejected_candidates) for p in res.proposals)
@@ -437,6 +503,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_opt = sub.add_parser("optimize", help="执行带电气安全门禁的 BOM 优化（支持预演或安全回写）")
     p_opt.add_argument("project_dir")
     p_opt.add_argument("--qty", type=int, default=5)
+    p_opt.add_argument(
+        "--strategy",
+        choices=["auto", "min_cost", "max_basic"],
+        default="auto",
+        help="批量成本策略：auto/min_cost 按下单片数盈亏平衡点优化净成本（缺货/伪号始终强制修复）；max_basic 始终优先基础库",
+    )
     p_opt.add_argument("--provider", default="deterministic", help="模型厂商 (deterministic/openai/anthropic/google/deepseek/qwen/glm/kimi/minimax/doubao/xai/openrouter)")
     p_opt.add_argument("--model", default=None, help="覆盖默认模型名称")
     p_opt.add_argument("--live", action="store_true", help="启用 lceda-pro 实时系统库搜索")
@@ -446,6 +518,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_opt.add_argument("--output-report", default=None, help="将 Markdown 优化报告写入指定文件路径")
     p_opt.add_argument("--output-html", default=None, help="生成交互式单文件 HTML 可视化仪表盘报告")
     p_opt.add_argument("--export-bom", default=None, help="导出优化后的嘉立创 SMT 标准 BOM CSV")
+    p_opt.add_argument("--export-cpl", default=None, help="同时导出嘉立创 SMT 坐标 CPL CSV (Designator,Mid X,Mid Y,Layer,Rotation)")
+    p_opt.add_argument("--board", default=None, help="多板 .epro2 工程导出 CPL 时筛选指定板名")
     p_opt.add_argument("--output-epro2", default=None, help="输入为 .epro2 压缩工程且开启 --apply 时的输出路径")
     p_opt.add_argument("--lock", default=None, help="锁定禁止替换的位号列表，逗号分隔（如 R1,C1,U1）")
     p_opt.add_argument("--protect-net", default=None, help="额外保护的精密/射频网络前缀，逗号分隔（如 ADC_,CLK_）")
@@ -457,6 +531,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_lopt = sub.add_parser("live-optimize", help="直接连接已打开的嘉立创EDA专业版会话执行实时 BOM 优化、两段式替换与 DRC/PCB 同步")
     p_lopt.add_argument("--session", default=None, help="指定会话 ID（留空自动连接当前已登录的用户窗口）")
     p_lopt.add_argument("--qty", type=int, default=5)
+    p_lopt.add_argument("--strategy", choices=["auto", "min_cost", "max_basic"], default="auto")
     p_lopt.add_argument("--provider", default="deterministic")
     p_lopt.add_argument("--model", default=None)
     p_lopt.add_argument("--apply", action="store_true", help="在当前打开的嘉立创EDA工程中执行两段式替换并运行原理图 DRC")
@@ -476,6 +551,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--out", required=True, help="输出 CSV 路径")
     p_exp.set_defaults(func=cmd_export_bom)
 
+    p_cc = sub.add_parser("cross-check", help="执行原理图 BOM 与 PCB 实装坐标/封装一致性交叉审计（支持多板 .epro2/.eprj3）")
+    p_cc.add_argument("project_dir")
+    p_cc.add_argument("--json", action="store_true")
+    p_cc.set_defaults(func=cmd_cross_check)
+
+    p_cpl = sub.add_parser("export-cpl", help="导出嘉立创 SMT 标准坐标文件 CPL CSV (mm 坐标、Top/Bottom 层、归一化角度)")
+    p_cpl.add_argument("project_dir")
+    p_cpl.add_argument("--out", required=True, help="输出 CPL CSV 路径")
+    p_cpl.add_argument("--board", default=None, help="多板工程可选：按板名/PCB 名筛选")
+    p_cpl.add_argument("--include-mechanical", action="store_true", help="包含定位孔/测试点/非 BOM 机械件")
+    p_cpl.set_defaults(func=cmd_export_cpl)
+
     p_rb = sub.add_parser("rollback", help="查看或一键回滚 .eprj3 优化前的备份快照")
     p_rb.add_argument("project_dir")
     p_rb.add_argument("--list", action="store_true", help="列出可用快照")
@@ -490,6 +577,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo = sub.add_parser("demo", help="一键在临时沙箱跑完全部内置案例并展示对比汇总（不污染原工程）")
     p_demo.add_argument("--examples-dir", default="examples", help="内置案例目录路径（默认 examples）")
     p_demo.add_argument("--qty", type=int, default=5)
+    p_demo.add_argument("--strategy", choices=["auto", "min_cost", "max_basic"], default="auto")
     p_demo.add_argument("--provider", default="deterministic")
     p_demo.add_argument("--model", default=None)
     p_demo.add_argument("--live", action="store_true")

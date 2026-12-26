@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jlc-bom-pilot"
-version = "0.2.0"
+version = "0.3.0"
 description = "立创供应链驱动的嘉立创EDA (.eprj3 & CLI) AI BOM 降本、缺货平替与 SMT 基础库优化 Agent"
 readme = "README.md"
 requires-python = ">=3.10"

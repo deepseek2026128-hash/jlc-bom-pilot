@@ -203,6 +203,22 @@ class SafetyCheckResult:
 
 
 @dataclass
+class SupplyChainHealthScore:
+    """Deterministic 0-100 supply-chain resilience & manufacturability score (Grade A-F)."""
+
+    score: float
+    grade: str
+    basic_score: float
+    risk_free_score: float
+    stock_score: float
+    avl_redundancy_score: float
+    safety_score: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
 class ReplacementProposal:
     """Agent decision for one BOM component."""
 
@@ -216,6 +232,9 @@ class ReplacementProposal:
     original_value: str
     doc_uuid: str = ""
     target_part: CatalogPart | None = None
+    alternate_parts: list[CatalogPart] = field(default_factory=list)
+    breakeven_qty: int | None = None
+    net_savings_at_qty_cny: float | None = None
     reason: str = ""
     safety: SafetyCheckResult = field(default_factory=lambda: SafetyCheckResult(passed=True))
     rejected_candidates: list[dict[str, Any]] = field(default_factory=list)
@@ -292,6 +311,10 @@ class OptimizationResult:
     savings_cny: float
     feeder_fee_saved_cny: float
     basic_coverage_delta_pct: float
+    strategy: str = "auto"
+    health_before: SupplyChainHealthScore | None = None
+    health_after: SupplyChainHealthScore | None = None
+    cross_package_hints: list[dict[str, Any]] = field(default_factory=list)
     proposals: list[ReplacementProposal] = field(default_factory=list)
     risks_detected: list[dict[str, Any]] = field(default_factory=list)
     verification: VerificationReport | None = None
